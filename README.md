@@ -16,6 +16,10 @@ The RDT Book explains how to build the controller of an industrial robot: 345 pa
 | IV. In C++ | Design patterns, lock-free queues and RAII |
 | V. What comes next | Path correction, force control and more inputs and outputs |
 
+<p align="center">
+  <img src="docs/pages.jpg" width="100%" alt="Three pages of the book: design mistakes, the command lifecycle and latency">
+</p>
+
 ## The code behind it
 
 The book explains [RDT-core](https://github.com/hexakinetica-labs/RDT-core), an open C++ controller you can build and run. Our current controller, [HexaMotion](https://github.com/hexakinetica/HexaMotion), grew out of it.
