@@ -1,0 +1,22 @@
+cff-version: 1.2.0
+message: If you use this book, please cite it.
+type: software
+title: "The RDT Book: Building a Real-World Robot Control System"
+authors:
+  - name: Hexakinetica Robotics
+version: Second edition
+date-released: 2026-12-25
+doi: 10.5281/zenodo.25635293
+license: CC-BY-4.0
+url: https://github.com/hexakinetica-labs/RDT-book
+preferred-citation:
+  type: book
+  title: "The RDT Book: Building a Real-World Robot Control System"
+  authors:
+    - name: Hexakinetica Robotics
+  edition: Second edition
+  year: 2026
+  publisher:
+    name: Zenodo
+  doi: 10.5281/zenodo.25635293
+  url: https://doi.org/10.5281/zenodo.25635293

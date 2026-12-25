@@ -1,711 +1,673 @@
-\chapter{Anatomy of Motion: From Geometry to Dynamics}
-\label{ch:motion_anatomy}
+\chapter[Motion: Kinematics, Speed, and Accuracy]{Motion: Kinematics,\\ Speed, and Accuracy}
+\label{ch:motion}
 
-% "What you will learn" box
-\begin{navigationbox}{In this chapter, you will learn:}
+\begin{navigationbox}{In this chapter}
     \begin{itemize}
-        \item The fundamental difference between \term{Kinematics} (the geometry of motion) and \term{Dynamics} (the physics of motion).
-        \item The purpose and mechanism of \term{Forward Kinematics} (FK): calculating the robot's hand position from its joint angles.
-        \item The critical importance and inherent challenges of \term{Inverse Kinematics} (IK): finding the joint angles needed to reach a desired target.
-        \item The role of the \term{Jacobian Matrix} as the essential bridge between the world of joint velocities and the world of Cartesian velocities.
-        \item How to construct smooth, predictable, and safe movements using trajectories, interpolation, and velocity profiling.
-        \item Why real-world performance depends on understanding the difference between \term{Accuracy} and \term{Repeatability}.
+        \item From joint angles to the hand, and the much harder way back.
+        \item The Jacobian: how joint speeds and tool speed are related, and where that relation breaks.
+        \item How a move is spread over time. Our 500~mm line gets its speed profile.
+        \item Why a robot can hit the same wrong spot all day long, and how to calibrate a table and a tool yourself.
     \end{itemize}
 \end{navigationbox}
 
-In the previous chapter, we mastered the vocabulary to describe a robot's state in a static snapshot. We can now answer the question, "Where are you?" This chapter teaches us the grammar of action. We will build the bridge from "where" to "how," exploring the geometry and physics that transform a simple target coordinate into a graceful, precise, and controlled movement. We will dissect the robot's motion, starting with its pure geometry and progressively adding the layers of velocity, timing, and finally, the real-world physics of forces and masses.
+The previous chapter ended with a pose for the flange. The motors do not understand poses. They understand angles, and they need a new one every few milliseconds. This chapter covers the distance between the two.
 
-\section{Kinematics of Position: The Robot's Skeleton}
+\section{Where Is the Hand? Forward Kinematics}
 \label{sec:position_kinematics}
 
-\term{Kinematics} is the branch of mechanics that describes the motion of bodies without considering the forces or masses that cause the motion. It is the pure geometry of movement. For a robot manipulator, it establishes the mathematical relationship between the configuration of its joints (e.g., the angles of rotation) and the resulting position and orientation of its end-effector (the TCP) in space. Without understanding kinematics, it is impossible to make a robot move in a meaningful way.
+\term{Forward kinematics} (FK) answers: if the joints have these angles, where is the flange? The arm is a chain, so the answer is a chain of matrices, one per link:
+\[
+T_{\text{base}\leftarrow\text{flange}}(q) = T_{0\leftarrow1}(q_1)\;T_{1\leftarrow2}(q_2)\cdots T_{5\leftarrow6}(q_6)
+\]
 
-Imagine your own arm. Its configuration is defined by the angles in your shoulder, elbow, and wrist. Kinematics allows us to answer two fundamental and opposing questions:
+There is always exactly one answer, and it costs microseconds. The controller uses it everywhere: to draw the arm on the screen, to check that it stays inside its workspace, and to test guesses in the harder problem below.
 
-\begin{enumerate}
-    \item "If I bend my joints to these specific angles, where will my fingertip end up?" — This is the \textbf{forward kinematics} problem.
-    \item "To place my fingertip at this exact point in space with a specific orientation, what angles do I need to set for my joints?" — This is the \textbf{inverse kinematics} problem.
-\end{enumerate}
+Each matrix needs the geometry of one link. Textbooks and data sheets describe it with four \term{Denavit--Hartenberg parameters}: the length and the twist of the link, the offset along the joint axis, and the joint angle itself. RDT takes a plainer route: for each joint it stores the axis of rotation and the offset to the next joint. Both describe the same arm. What matters is that the numbers match the real machine. An error of 0.1\textdegree{} in the zero position of the first joint moves a hand one meter away by 1.75~mm.
 
-In this section, we will explore both of these critical tasks in detail.
+\subsection{The arm on a calculator}
+\label{sec:fk_by_hand}
 
-\subsection{Forward Kinematics (FK): The Simple Question}
+A formula is easier to trust after you have checked it by hand once. This is the arm that all examples in this book use, a typical small six-axis robot. The offsets are given for all joints at zero: the upper arm straight up, the forearm straight ahead.
 
-\term{Forward Kinematics} (FK) solves for the position and orientation of the robot's TCP, given the known values of all its joint variables (angles for rotational joints and displacements for prismatic joints). From a computational standpoint, this is a relatively simple and straightforward problem, but it is absolutely fundamental and serves as the basis for many controller functions.
+\begin{table}[h!]
+    \centering
+    \caption{The geometry of our arm}
+    \label{tab:arm_geometry}
+    \renewcommand{\arraystretch}{1.2}
+    \begin{tabular}{P{0.1\textwidth} P{0.2\textwidth} P{0.36\textwidth} P{0.2\textwidth}}
+        \toprule
+        \textbf{Joint} & \textbf{Turns around} & \textbf{Offset to the next joint} & \textbf{Angle at the start} \\
+        \midrule
+        1 & Z (vertical) & 25~mm ahead, 400~mm up & $-10.30$\textdegree \\
+        2 & Y (sideways) & 455~mm up & 48.15\textdegree \\
+        3 & Y & 35~mm down & 9.51\textdegree \\
+        4 & X (along the forearm) & 420~mm ahead & 0\textdegree \\
+        5 & Y & 80~mm ahead & 32.34\textdegree \\
+        6 & X & none, this is the flange & $-10.30$\textdegree \\
+        \bottomrule
+    \end{tabular}
+\end{table}
+
+The last column holds the joint angles at the start of our move. Joint~4 is at zero, so the whole arm lies in one vertical plane, and we get by with sines and cosines (Figure~\ref{fig:arm_side}). Joints 2, 3 and 5 turn around parallel axes, so their angles simply add up:
+\begin{itemize}
+    \item The upper arm leans $48.15$\textdegree{} away from the vertical.
+    \item The forearm points $48.15+9.51=57.66$\textdegree{} below the horizontal.
+    \item The hand points $57.66+32.34=90.00$\textdegree{} below the horizontal: straight down, as ordered.
+\end{itemize}
 
 \begin{figure}[h!]
     \centering
-    % Placeholder for a diagram of FK as a "black box"
-    \begin{infobox}{The Essence of Forward Kinematics}
-        A schematic diagram of a robot as a "black box".
-        An arrow labeled "\textbf{INPUT:} Joint Configuration ($q_1, q_2, \dots, q_n$)" points into the box.
-        An arrow labeled "\textbf{OUTPUT:} TCP Pose (X, Y, Z, Rx, Ry, Rz)" points out of the box.
-        Inside the box, the text reads: "Forward Kinematics Solver (FK)".
-    \end{infobox}
-    \caption{The essence of the forward kinematics problem: mapping from joint space to Cartesian space.}
-    \label{fig:fk_essence}
+    \includegraphics[width=0.8\textwidth]{arm_side}
+    \caption{Our arm at the start of the move, seen from the side and drawn to scale. Lengths in millimeters.}
+    \label{fig:arm_side}
 \end{figure}
 
-\paragraph{The Engineering Purpose of FK} Why does a controller need to constantly solve this problem?
-\begin{itemize}
-    \item \textbf{Visualization and Monitoring:} This is the most obvious application. To display the robot's current position in a 3D scene on the operator's teach pendant or in a simulator, the system constantly reads the actual angles from the joint encoders and solves the FK problem to calculate where the TCP and every other robot link are in space.
+Now add up the pieces:
 
-    \item \textbf{Safety and Collision Detection:} FK is a critical safety function. The controller can use it to implement "geofencing" by continuously checking if the calculated pose of the TCP (or any other part of the robot) would violate predefined workspace boundaries. It's the core of virtual walls and collision avoidance with static obstacles.
+\begin{table}[h!]
+    \centering
+    \caption{Where is the flange? Lengths in millimeters}
+    \label{tab:fk_by_hand}
+    \renewcommand{\arraystretch}{1.2}
+    \begin{tabular}{P{0.24\textwidth} P{0.33\textwidth} P{0.33\textwidth}}
+        \toprule
+        \textbf{Piece} & \textbf{Ahead} & \textbf{Up} \\
+        \midrule
+        Pedestal & 25.0 & 400.0 \\
+        Upper arm, 455 & $455\sin 48.15^\circ=338.9$ & $455\cos 48.15^\circ=303.6$ \\
+        Elbow offset, 35 & $-35\sin 57.66^\circ=-29.6$ & $-35\cos 57.66^\circ=-18.7$ \\
+        Forearm, 420 & $420\cos 57.66^\circ=224.7$ & $-420\sin 57.66^\circ=-354.9$ \\
+        Hand, 80 & 0 & $-80.0$ \\
+        \midrule
+        Sum & 559.0 & 250.0 \\
+        \bottomrule
+    \end{tabular}
+\end{table}
 
-    \item \textbf{Foundation for Inverse Kinematics:} As we will see, many numerical methods for solving the much harder inverse kinematics problem use FK within their iterative loop. At each step, they solve FK to check "how close is my current guess to the desired target?"
+Joint~1 turns this plane by $-10.30$\textdegree{}. This splits the 559.0~mm into two parts:
+\[
+x=559.0\cos(-10.30^\circ)=550,\qquad y=559.0\sin(-10.30^\circ)=-100
+\]
+The flange is at $(0.55,\,-0.10,\,0.25)$~m. That is exactly the pose the last chapter asked for.
 
-    \item \textbf{Translating Taught Positions:} Sometimes, an operator "teaches" a point not by moving the TCP, but by jogging individual joints. To provide feedback, the controller uses FK to immediately calculate and display the Cartesian coordinates that correspond to the manually entered joint angles.
-\end{itemize}
+The controller does the same with matrices, because a matrix does not care whether joint~4 happens to be zero:
 
-\paragraph{How It Works: A Chain of Transformations}
-For robot manipulators with a serial kinematic chain (where links are connected one after another), the FK problem is solved by sequentially multiplying the homogeneous transformation matrices that we discussed in \Cref{sec:homogeneous_transforms}.
+\begin{minted}{cpp}
+struct Joint { Eigen::Vector3d axis, offset; };  // offset to the next
 
-The geometry of each robot link is described by a set of parameters. The most common method is the \term{Denavit-Hartenberg (DH) parameters}, which define the lengths and angles between the joint axes. These four parameters for each link allow the construction of a transformation matrix, $T_{i \leftarrow i-1}(q_i)$, from the coordinate system of the previous link to the current one, as a function of the joint variable $q_i$.
+Eigen::Isometry3d forward(const std::array<Joint, 6>& arm,
+                          const std::array<double, 6>& q) {
+    Eigen::Isometry3d t = Eigen::Isometry3d::Identity();
+    for (int i = 0; i < 6; ++i) {
+        t.rotate(Eigen::AngleAxisd(q[i], arm[i].axis));
+        t.translate(arm[i].offset);
+    }
+    return t;                                    // base <- flange
+}
+\end{minted}
 
-The total transformation matrix from the robot's base (`Base`) to its flange (`Tool`) is then calculated as the product of all these individual link matrices:
-$$ T_{Tool \leftarrow Base} = T_{1 \leftarrow 0}(q_1) \cdot T_{2 \leftarrow 1}(q_2) \cdot \dots \cdot T_{n \leftarrow n-1}(q_n) $$
+Six joints, six turns, six shifts. That is all of forward kinematics.
 
-\begin{tipbox}{Engineering Insight: An Accurate Model is Non-Negotiable}
-The accuracy of the \term{DH parameters} is critically important. The slightest error in these parameters—which describe the physical lengths of the links and the angles between their axes—will lead to a systematic error in the FK calculations. The robot will "think" its hand is in one place, while in reality, it is somewhere else. This is a classic "garbage in, garbage out" problem. This is why the process of \term{kinematic calibration}, which fine-tunes the model's parameters to match the real robot, is often required after manufacturing or major repairs. The model is the map; if the map is wrong, the robot will get lost.
-\end{tipbox}
-
-\subsection{Inverse Kinematics (IK): The Million-Dollar Question}
+\section{How Do I Get There? Inverse Kinematics}
 \label{sec:ik}
 
-If forward kinematics answers the question, "If I bend my joints this way, where will my hand be?", then \term{Inverse Kinematics} (IK) addresses the far more important and complex question: \textit{To get my hand to this target pose, how must I bend my joints?}"
-
-Formally, IK is the process of determining the set of joint variables $(q_1, q_2, \dots, q_n)$ that will achieve a desired position and orientation (pose) for the TCP in space.
-
-\begin{tipbox}{Key to Meaningful Work}
-Imagine trying to guide a pen along a straight line. You don't think, "I need to bend my elbow by 37 degrees and my shoulder by 15 degrees." You think about the path of the pen's tip. Inverse Kinematics is what allows a robot, like you, to think in terms of the task, not in terms of its own joints. A robot controller continuously solves the IK problem to transform a desired Cartesian path (e.g., a straight welding seam) into a sequence of commands for its motors. Without an effective and reliable IK solver, a robot is just a collection of servo motors. With one, it becomes an intelligent tool capable of working in the 3D world just like a human.
-\end{tipbox}
+\term{Inverse kinematics} (IK) goes the other way: the flange must be here, so what are the joint angles? Now things get interesting.
 
 \begin{figure}[h!]
     \centering
-    % Placeholder for a diagram of IK as a "black box", mirroring the FK diagram
-    \begin{infobox}{The Essence of Inverse Kinematics}
-        A schematic diagram of a robot as a "black box," mirroring Figure \ref{fig:fk_essence}.
-        An arrow labeled "\textbf{INPUT:} Desired TCP Pose (X, Y, Z, Rx, Ry, Rz)" points into the box.
-        An arrow labeled "\textbf{OUTPUT:} Joint Configuration ($q_1, q_2, \dots, q_n$)" points out of the box.
-        Inside the box, the text reads: "Inverse Kinematics Solver (IK)".
-    \end{infobox}
-    \caption{The essence of the inverse kinematics problem: mapping from Cartesian space back to joint space.}
-    \label{fig:ik_essence}
+    \includegraphics[width=0.95\textwidth]{ik_elbow}
+    \caption{One target, two solutions. The second target lies outside the reach of the arm: no solution at all.}
+    \label{fig:ik_multiplicity}
 \end{figure}
 
-\paragraph{Why so Difficult?}
-Unlike forward kinematics, which has a single, unique analytical solution, the inverse problem is a source of numerous mathematical and algorithmic complexities.
+\begin{itemize}
+    \item \textbf{Several answers.} The two-link arm in Figure~\ref{fig:ik_multiplicity} reaches the same point with the elbow up or down. A typical six-axis arm has up to eight ways to hold the same pose: shoulder to the left or right, elbow up or down, wrist straight or flipped. The controller must pick one and stick with it. An arm that changes its mind in the middle of a weld swings through the whole cell.
+    \item \textbf{No answer.} The target is too far away, too close, or needs a joint to turn past its limit. That is a normal result, not an error in the code.
+    \item \textbf{Almost no answer.} Near some poses a small step of the hand needs a huge step of a joint. We come to these in Section~\ref{sec:singularities}.
+\end{itemize}
 
-\begin{enumerate}
-    \item \textbf{Non-Linearity of Equations:} The equations that relate the TCP pose to the joint angles are full of trigonometric functions (sines and cosines). This makes the system of equations highly non-linear. Unlike linear systems, which can be solved with simple matrix methods, non-linear systems require much more complex approaches and do not always have a straightforward analytical solution.
-
-    \item \textbf{Multiple Solutions:} For the same target TCP pose, there can be several—and sometimes many—different possible robot configurations. For a standard 6-axis robot, there can be up to eight or even sixteen distinct joint configurations that all result in the same end-effector pose.
-    
-    \begin{figure}[h!]
-        \centering
-        % Placeholder for a diagram showing multiple IK solutions
-        \begin{infobox}{Example of Multiple IK Solutions}
-            Two schematic diagrams of a robot side-by-side. In both, the robot's TCP is at the exact same point and orientation. On the left, the robot's "elbow" is pointing up (an "Elbow Up" configuration). On the right, the "elbow" is pointing down (an "Elbow Down" configuration). Captions clearly indicate the difference in link positions for the identical tool pose.
-        \end{infobox}
-        \caption{An example of IK solution multiplicity: "Elbow Up" and "Elbow Down" configurations both achieve the same target TCP pose.}
-        \label{fig:ik_multiplicity}
-    \end{figure}
-    
-    The simplest example is the "elbow up" vs. "elbow down" configurations, analogous to how you can reach for an object on a table with your elbow held high or low. The controller must have a strategy for choosing the most appropriate solution, for instance, the one closest to the current configuration (to minimize motion) or the one furthest from singularities and limits.
-
-    \item \textbf{Absence of Solutions (Unreachability):} The target TCP pose might simply be unreachable for the robot. It could be outside its workspace or require an orientation that the robot cannot physically achieve due to its mechanical design. A robust IK solver must be able to correctly detect such cases and report an error, rather than getting stuck in an infinite search for a non-existent solution.
-
-    \item \textbf{Singularities:} As we will discuss later, there are special robot configurations (\term{singularities}) where it loses one or more degrees of freedom in Cartesian space. For example, when the wrist aligns with the elbow. Near these points, the IK solution either does not exist or requires infinitely high joint velocities. The solver must be able to recognize an approach to a singularity and handle it gracefully.
-\end{enumerate}
-
-
-\subsection{A Tale of Two Solvers: Analytical vs. Numerical IK}
+\subsection{Two kinds of solvers}
 \label{sec:ik_solvers}
 
-So, we have established that the IK problem is complex. There are two fundamentally different approaches to solving it: \textbf{analytical} and \textbf{numerical}. The choice between them is a classic engineering trade-off between speed, accuracy, universality, and development cost.
-
-\paragraph{The Analytical (or Closed-Form) Approach}
-This approach involves deriving exact mathematical formulas that directly relate the TCP pose to the joint angles. Given a pose $(X, Y, Z, R_x, R_y, R_z)$, we derive a set of equations like $q_1 = f_1(X, Y, Z, \dots)$, $q_2 = f_2(X, Y, Z, \dots)$, and so on.
-\begin{itemize}
-    \item \textbf{Analogy:} This is like solving the quadratic equation $ax^2+bx+c=0$. We have the ready-made formula $x = \frac{-b \pm \sqrt{b^2-4ac}}{2a}$, into which we simply plug the coefficients and instantly get the exact answer.
-    \item \textbf{Requirements:} Deriving such formulas is only possible for robots with a relatively simple kinematic structure (e.g., most 6-axis robots with a spherical wrist). For robots with complex or custom geometry, or with redundant degrees of freedom, finding an analytical solution can be extremely difficult or impossible.
-    \item \textbf{Result:} If a solution exists, the analytical method finds all possible configurations.
-\end{itemize}
-
-\paragraph{The Numerical (or Iterative) Approach}
-This approach does not attempt to derive an exact formula. Instead, it works as an iterative algorithm that step-by-step brings the robot closer to its goal.
+An \textbf{analytical} solver uses formulas derived for one particular arm. A \textbf{numerical} solver works like somebody parking a car by feel:
 \begin{enumerate}
-    \item It starts with an initial guess (usually the robot's current configuration).
-    \item Using forward kinematics (FK), it calculates where the TCP is in this configuration.
-    \item It computes the "error"—the difference between the current pose and the target pose.
-    \item Using the Jacobian matrix (which we will discuss next), it calculates the small joint adjustments needed to reduce this error.
-    \item The joints are "rotated" by these small angles, and we get a new configuration.
-    \item The process repeats from step 2 until the error becomes negligibly small.
+    \item Start with a guess, usually the present joint angles.
+    \item Calculate with FK where the hand would be.
+    \item Compare that with the target. Close enough? Done.
+    \item If not, calculate a small correction of the joints and go back to step~2.
 \end{enumerate}
-\begin{itemize}
-    \item \textbf{Analogy:} This is like a person trying to find the summit of a hill in a thick fog. They cannot see the summit, but at each step, they determine the direction of the steepest ascent (the gradient) and take a small step in that direction. By repeating this many times, they eventually reach the top.
-    \item \textbf{Requirements:} This method is universal and works for robots with any kinematic structure.
-    \item \textbf{Result:} The numerical method finds only one solution—the one that is "closest" to the initial guess.
-\end{itemize}
 
-\paragraph{Comparison and Selection}
-Both approaches have their own strengths and weaknesses that determine their areas of application.
+\begin{table}[h!]
+    \centering
+    \caption{Analytical and numerical inverse kinematics}
+    \label{tab:ik_solver_comparison}
+    \renewcommand{\arraystretch}{1.2}
+    \begin{tabular}{P{0.2\textwidth} P{0.34\textwidth} P{0.34\textwidth}}
+        \toprule
+         & \textbf{Analytical} & \textbf{Numerical} \\
+        \midrule
+        Speed & Fast, always the same & Slower, depends on the start guess \\
+        Answers & All of them & One, usually the closest to the guess \\
+        New arm & New formulas & New numbers in a config file \\
+        Works for & Arms with a suitable wrist & Any arm \\
+        Can fail when & The target is unreachable & Same, and also when it gets stuck \\
+        \bottomrule
+    \end{tabular}
+\end{table}
 
-\renewcommand{\arraystretch}{1.2} % Increase row spacing
-\begin{longtable}{p{0.15\linewidth} p{0.375\linewidth} p{0.375\linewidth}}
-    \caption{Comparison of Analytical and Numerical IK Solution Methods}\label{tab:ik_solver_comparison}\\
-    \toprule % Thick line before the first row (header)
-    \textbf{Criterion} & \textbf{Analytical Approach} & \textbf{Numerical Approach} \\
-    \addlinespace[3pt] % Added space after the header row
-    \toprule % Thick line immediately under the header row
-    \endfirsthead
+Production controllers prefer formulas when the arm allows it, because the calculation time is known in advance. RDT uses a numerical solver from the KDL library, because one solver then fits any arm. It starts from the angles of the previous setpoint, so on a smooth path the guess is nearly right and the elbow stays on its side. If it does not converge within 300 iterations, a second, more patient method tries, and the result is marked as approximate.
 
-    \multicolumn{3}{c}{\tablename~\thetable{} -- continued from previous page} \\
-    \toprule % Thick line for continued header
-    \textbf{Criterion} & \textbf{Analytical Approach} & \textbf{Numerical Approach} \\
-    \addlinespace[3pt] % Added space after the header row
-    \toprule % Thick line for continued header
-    \endhead
+\subsection{An analytical solution, step by step}
+\label{sec:ik_by_hand}
 
-    \bottomrule % Thick line at the very end of the table
-    \endfoot
+Take the arm from Figure~\ref{fig:ik_multiplicity}: two links of 0.4~m, and the hand should go to $(0.5,\,0.2)$. The shoulder, the elbow and the hand form a triangle. All three sides are known: two links, and the distance to the target. So the law of cosines gives the elbow:
+\[
+\cos q_2=\frac{x^2+y^2-L_1^2-L_2^2}{2\,L_1L_2}=\frac{0.25+0.04-0.16-0.16}{0.32}=-0.094
+\]
 
-    \bottomrule % Thick line for the last page of the table
-    \endlastfoot
+Two angles have this cosine, $+95.4$\textdegree{} and $-95.4$\textdegree{}. These are the two arms in the figure, elbow down and elbow up. The shoulder then points at the target, minus the part that the bent elbow adds:
+\[
+q_1=\operatorname{atan2}(y,x)-\operatorname{atan2}(L_2\sin q_2,\;L_1+L_2\cos q_2)
+\]
+This gives $21.8-47.7=-25.9$\textdegree{} for the first arm and $21.8+47.7=69.5$\textdegree{} for the second.
 
-    % Table Content
-    \textbf{Speed} & Very high. Requires a fixed, predictable number of mathematical operations. & Lower. Depends on the number of iterations. Can be resource-intensive. \\
-    \midrule % Thin line between data rows
-    \textbf{Accuracy} & Maximum possible (limited only by floating-point precision). & Depends on the stopping criterion. There is always some residual error. \\
-    \midrule % Thin line between data rows
-    \textbf{Universality} & Low. Requires deriving unique formulas for each new robot model. & High. The same algorithm works for robots with any kinematic layout. \\
-    \midrule % Thin line between data rows
-    \textbf{Finding Solutions} & Finds all possible solutions (configurations). & Finds only one solution, the one closest to the initial guess. \\
-    \midrule % Thin line between data rows
-    \textbf{Convergence} & Not applicable (direct calculation). & No 100\% guarantee of convergence. It's possible to converge to a local minimum rather than the global one. \\
-    \midrule % Thin line between data rows
-    \textbf{Development Complexity} & Very high. Deriving the analytical formulas is a laborious and complex mathematical process. & Relatively low. Developing and debugging a universal numerical solver is simpler than deriving formulas for each robot. \\
-\end{longtable}
+What about the target that is out of reach, $(0.8,\,0.5)$? The first formula answers $\cos q_2=1.78$. No angle has such a cosine. The formula itself tells you that there is no solution, if you ask before you call \hcode{acos}:
 
-\begin{tipbox}{Engineering Insight: Why Complex Systems Often Prefer Numerical Methods}
-Despite the obvious advantages of the analytical approach (speed, accuracy), modern flexible control systems often favor numerical methods for two main reasons:
+\begin{minted}{cpp}
+struct Angles { double q1, q2; };
+
+std::optional<Angles> solve(double x, double y, double l1, double l2,
+                            bool elbow_up) {
+    const double c = (x*x + y*y - l1*l1 - l2*l2) / (2 * l1 * l2);
+    if (std::abs(c) > 1.0) return std::nullopt;       // out of reach
+    const double q2 = elbow_up ? -std::acos(c) : std::acos(c);
+    const double q1 = std::atan2(y, x)
+                - std::atan2(l2 * std::sin(q2), l1 + l2 * std::cos(q2));
+    return Angles{q1, q2};
+}
+\end{minted}
+
+Use \hcode{atan2}, never \hcode{atan}. It knows all four quadrants, and it survives $x=0$.
+
+\subsection{The same for six joints}
+\label{sec:ik_six_joints}
+
+Six unknowns at once would be hopeless. But almost every industrial arm is built with a trick: the axes of the last three joints meet in one point, the center of the wrist. These three joints turn the hand without moving the wrist. So the problem falls into two smaller ones. Let us do it for the start of our move.
+
 \begin{enumerate}
-    \item \textbf{Universality and Extensibility:} Developing one good numerical solver allows for the future support of many different robots without the need to derive new, complex formulas for each one.
-    \item \textbf{Handling Constraints:} It is much easier to integrate additional constraints into numerical algorithms (e.g., avoiding singularities, keeping joints within their limits), which makes them more flexible in practice.
+    \item \textbf{Where is the wrist?} Go back from the flange along the tool by the length of the hand. The tool points down, so the wrist is 80~mm above the flange, at $(550,\,-100,\,330)$.
+    \item \textbf{Joint 1} turns the arm toward it: $\operatorname{atan2}(-100,\,550)=-10.30$\textdegree{}.
+    \item \textbf{Joints 2 and 3} are the two-link problem again. The links are 455~mm and 421.5~mm long; the second is $\sqrt{420^2+35^2}$, because of the small offset at the elbow. Seen from the shoulder, the wrist is 534~mm ahead and 70~mm below. The formula gives a bend of 104.28\textdegree{}, and from it 48.15\textdegree{} and 9.51\textdegree{}.
+    \item \textbf{Joints 4, 5 and 6} must supply the rotation that is still missing. It is a rotation matrix, and three angles can be read from it: 0, 32.34 and $-10.30$\textdegree{}.
 \end{enumerate}
-However, if a reliable and fast analytical solution exists for your specific robot, it will almost always be the preferred choice for tasks requiring maximum performance. In our project, we will rely on concepts underlying numerical solvers, as they better illustrate general principles and are more universal.
-\end{tipbox}
 
-\section{Kinematics of Velocity: The Bridge Between Worlds}
+Compare this with Table~\ref{tab:arm_geometry}. We got back exactly the angles we started from.
+
+\subsubsection*{Eight ways to hold one pose}
+
+Each step offers a choice: shoulder forward or backward, elbow up or down, wrist straight or flipped. Two times two times two makes eight. Table~\ref{tab:eight_solutions} lists them all for the start of our move. They look wildly different, and yet the flange is in exactly the same place every time.
+
+\begin{table}[h!]
+    \centering
+    \caption{All joint angles that put the flange at the start of our move, in degrees}
+    \label{tab:eight_solutions}
+    \renewcommand{\arraystretch}{1.15}
+    \begin{tabular}{l l l r r r r r r l}
+        \toprule
+        \textbf{Shoulder} & \textbf{Elbow} & \textbf{Wrist} & \textbf{1} & \textbf{2} & \textbf{3} & \textbf{4} & \textbf{5} & \textbf{6} & \textbf{Limit} \\
+        \midrule
+        forward & up & straight & $-10$ & $48$ & $10$ & $0$ & $32$ & $-10$ & \\
+        forward & up & flipped & $-10$ & $48$ & $10$ & $-180$ & $-32$ & $170$ & \\
+        forward & down & straight & $-10$ & $147$ & $161$ & $0$ & $142$ & $-10$ & joint 2 \\
+        forward & down & flipped & $-10$ & $147$ & $161$ & $-180$ & $-142$ & $170$ & joint 2 \\
+        backward & up & straight & $170$ & $-142$ & $1$ & $-180$ & $129$ & $-10$ & joint 2 \\
+        backward & up & flipped & $170$ & $-142$ & $1$ & $0$ & $-129$ & $170$ & joint 2 \\
+        backward & down & straight & $170$ & $-51$ & $169$ & $-180$ & $28$ & $-10$ & joint 3 \\
+        backward & down & flipped & $170$ & $-51$ & $169$ & $0$ & $-28$ & $170$ & joint 3 \\
+        \bottomrule
+    \end{tabular}
+\end{table}
+
+No arm can use all of them. Give ours realistic limits, say $-100$ to 135\textdegree{} for joint~2 and $-70$ to 160\textdegree{} for joint~3, and six of the eight disappear. The last column says why. The two that remain differ only in the wrist. To get from one to the other, joints~4 and~6 have to turn by half a revolution each. In the middle of a glue seam, that would be the end of the seam.
+
+So a good solver returns all solutions, throws out those beyond the limits, and takes the one closest to where the arm is now:
+
+\begin{minted}{cpp}
+std::optional<Joints> closest(const std::vector<Joints>& answers,
+                              const Joints& now) {
+    std::optional<Joints> best;
+    for (const Joints& q : answers)
+        if (withinLimits(q)
+            && (!best || largestStep(q, now) < largestStep(*best, now)))
+            best = q;
+    return best;                              // may be empty
+}
+\end{minted}
+
+One more detail bites everybody once. Joint~6 can often turn more than one full revolution. Then $-10$\textdegree{} and 350\textdegree{} are the same pose, but not the same place for the cables. Add these copies to the list before you choose.
+
+\subsection{A numerical solution, step by step}
+\label{sec:ik_numerical}
+
+A numerical solver needs no trick and no special arm. This is all of it:
+
+\begin{minted}{cpp}
+bool solve(const Arm& arm, const Eigen::Isometry3d& goal, Vector6d& q) {
+    constexpr double lambda = 0.01;                  // damping
+    for (int i = 0; i < 20; ++i) {                   // a hard limit
+        const Vector6d error = difference(goal, arm.forward(q));
+        if (error.norm() < 1e-6) return arm.withinLimits(q);
+        const Matrix6d J = arm.jacobian(q);
+        const Matrix6d A = J * J.transpose()
+                         + lambda * lambda * Matrix6d::Identity();
+        q += J.transpose() * A.ldlt().solve(error);
+    }
+    return false;                                    // no solution found
+}
+\end{minted}
+
+The Jacobian $J$ is explained in the next section. For now it is enough to know that it turns ``the hand is off by this much'' into ``so turn the joints by that much''. Table~\ref{tab:ik_convergence} shows the loop at work, once from a home pose far away, once from the neighboring setpoint.
+
+\begin{table}[h!]
+    \centering
+    \caption{Distance to the target after each step, calculated for our arm}
+    \label{tab:ik_convergence}
+    \renewcommand{\arraystretch}{1.2}
+    \begin{tabular}{P{0.14\textwidth} P{0.36\textwidth} P{0.36\textwidth}}
+        \toprule
+        \textbf{Step} & \textbf{From the home pose} & \textbf{From the previous setpoint} \\
+        \midrule
+        0 & 219 mm & 5.0 mm \\
+        1 & 59 mm & 0.024 mm \\
+        2 & 3.8 mm & 0.00003 mm \\
+        3 & 0.018 mm & \\
+        4 & less than 0.0001 mm & \\
+        \bottomrule
+    \end{tabular}
+\end{table}
+
+Once it is close, every step roughly doubles the number of correct digits. From the neighboring setpoint, two steps are enough. That is why each solution is the best starting guess for the next one: it is fast, and the elbow stays on its side.
+
+Three details separate this from a homework solution. The loop has a hard limit, so a hopeless target costs a known maximum time. A solution outside the joint limits is no solution. And if nothing is found, the function says so and does not return its last guess with a straight face.
+
+In practice the two methods work together. A calibrated arm never matches its drawing exactly, and its wrist axes miss each other by a few hundredths of a millimeter. The formulas then give a nearly right answer, and one or two numerical steps do the rest.
+
+\section{Speed: The Jacobian}
 \label{sec:velocity_kinematics}
 
-So far, we have only talked about positions and poses: where the robot is now and where it needs to be. But for motion control, it is equally important to talk about \textbf{velocities}. How is the rotational speed of the robot's individual motors related to the linear and angular velocity of its tool (TCP) in Cartesian space? The answer to this question is provided by the \term{Jacobian Matrix}, or simply, the Jacobian.
+Turn the shoulder slowly, and the hand sweeps a large arc. Turn the wrist at the same speed, and the hand hardly moves. How much each joint contributes depends on the pose of the arm. The table with these contributions is the \term{Jacobian} $J(q)$: one column per joint, one row per component of the hand's speed.
+\[
+\begin{pmatrix} \vec v \\ \vec\omega \end{pmatrix} = J(q)\,\dot q
+\qquad\text{and backwards}\qquad
+\dot q = J(q)^{-1}\begin{pmatrix} \vec v \\ \vec\omega \end{pmatrix}
+\]
 
-If kinematics of position is about the robot's skeleton, the kinematics of velocity is about its nervous system, translating high-level speed commands into low-level motor actions. The Jacobian is the fundamental tool in robotics that allows us to look into the "differential" nature of motion.
-
-\subsection{The Jacobian Matrix: The Missing Link}
-
-The Jacobian acts as a "translator" or a "bridge" between the world of joint velocities and the world of TCP velocities.
-
-\paragraph{Conceptual Explanation: The Coefficients of Influence}
-Imagine a 6-axis robot. Rotating the first joint (the base) will cause the TCP to move in a large circle in a horizontal plane. Rotating one of the wrist joints, on the other hand, will primarily cause an angular rotation of the TCP, with very little change to its linear position. A rotation of the "elbow" joint will cause a complex motion of the TCP, both along an arc and with a change in orientation.
-
-The Jacobian matrix is precisely what describes these dependencies. In essence, it is a table of "influence coefficients" that answers the question: **"What contribution does the rotational speed of each individual joint make to each of the six components of the TCP's velocity (three linear and three angular)?"**
-
-\begin{tipbox}{Jacobian is Not Constant}
-It is crucial to understand that, unlike the DH-parameters, the Jacobian is \textbf{not constant}. Its values depend on the robot's current configuration ($q$). The contribution of the same joint to the TCP's velocity will be completely different when the robot is fully extended versus when it is folded up. The Jacobian describes the instantaneous relationship between velocities at a specific configuration.
-\end{tipbox}
-
-\begin{figure}[h!]
-    \centering
-    % Placeholder for a diagram illustrating the Jacobian concept
-    \begin{infobox}{The Jacobian Connects Joint and TCP Velocities}
-        A schematic drawing of a robot (e.g., a side view of the first three links). A rotation of one joint (e.g., the elbow) with an angular velocity $\dot{q}_2$ is shown. From the TCP, vectors for linear velocity $\vec{v}$ and angular velocity $\vec{\omega}$ are drawn. Arrows indicate that the rotation $\dot{q}_2$ is the cause of components in both $\vec{v}$ and $\vec{\omega}$.
-    \end{infobox}
-    \caption{The Jacobian matrix relates the rotational velocity of a joint ($\dot{q}_i$) to the resulting linear ($\vec{v}$) and angular ($\vec{\omega}$) velocity of the TCP.}
-    \label{fig:jacobian_concept}
-\end{figure}
-
-\paragraph{Mathematical Formulation}
-Mathematically, this relationship is expressed very elegantly. If we have a vector of joint velocities $\dot{\vec{q}} = (\dot{q}_1, \dot{q}_2, \dots, \dot{q}_n)^T$ and a vector of the TCP's Cartesian velocities (also known as a "twist"), consisting of its linear velocity $\vec{v}$ and angular velocity $\vec{\omega}$, then they are related through the Jacobian matrix $J(q)$:
-
-$$
-\begin{pmatrix} \vec{v}_{TCP} \\ \vec{\omega}_{TCP} \end{pmatrix} = J(q) \cdot \dot{\vec{q}}
-$$
-
-\vspace{3pt}
-For a 6-axis robot, the Jacobian is a 6x6 matrix. Knowing the speeds of all the motors, we can instantly calculate the linear and angular velocity with which the tool is moving. And conversely, if we want the tool to move with a specific velocity, we can find the required motor speeds by solving this system of equations for $\dot{\vec{q}}$:
-
-$$
-\dot{\vec{q}} = J(q)^{-1} \cdot \begin{pmatrix} \vec{v}_{TCP} \\ \vec{\omega}_{TCP} \end{pmatrix}
-$$
-
-\paragraph{Practical Application of the Jacobian}
-The Jacobian is not just a theoretical construct but a working tool that is used in the controller to solve a multitude of practical problems.
-
+It does three jobs in a controller:
 \begin{itemize}
-    \item \textbf{Velocity Control in Cartesian Space:} This is its primary application. When a robot needs to move along a straight line at a constant speed of 100 mm/s, the controller continuously uses the inverse Jacobian ($J^{-1}$) to calculate what speeds need to be maintained on each of the six motors to achieve the desired TCP velocity. This is the basis for motion types like LIN and CIRC.
-
-    \item \textbf{Singularity Analysis:} As we can see from the formula above, to control velocity, we need to compute the inverse of the Jacobian matrix ($J^{-1}$). In singular configurations, the Jacobian matrix becomes \textbf{degenerate}—its determinant is zero, and its inverse does not exist. This is the mathematical manifestation of the fact that the robot loses a degree of freedom at that point. Analysis of the Jacobian allows the controller to "see" an approaching singularity in advance and take measures to avoid it.
-
-    \item \textbf{Force-Torque Control:} There is also a relationship between the torques $(\vec{\tau})$ at the joints and the force $(\vec{F})$ applied to the TCP. This relationship is described by the transposed Jacobian: $\vec{\tau} = J(q)^T \cdot \vec{F}$. This allows the robot to perform tasks that require force control, such as polishing a surface with constant pressure or screwing in a bolt with a specific torque.
-
-    \item \textbf{Numerical IK Solving:} The Jacobian is the heart of most iterative methods for solving inverse kinematics. At each step, it is the Jacobian that tells the algorithm how to adjust the joint angles to get closer to the target.
+    \item \textbf{Solving IK.} The numerical solver uses it to turn ``the hand is 2~mm too low'' into small corrections for the joints.
+    \item \textbf{Correcting a path on the fly.} A sensor reports a deviation, and the Jacobian says which joints fix it (Chapter~\ref{ch:advanced}).
+    \item \textbf{Forces.} The transposed Jacobian converts a force at the tool into joint torques: $\tau = J^T F$.
 \end{itemize}
 
-\begin{tipbox}{From Positions to Velocities}
-If kinematics of position deals with the geometry of poses, then the Jacobian deals with the geometry of velocities and small displacements. It allows us to peek into the "differential" nature of motion and is one of the most powerful analytical tools in the arsenal of a robotics engineer. Understanding the Jacobian is the key to understanding how a robot can move not just to a point, but with a specified speed and in a controlled manner.
-\end{tipbox}
+\subsection{The Jacobian of a real arm}
+\label{sec:jacobian_real}
 
-\section{The Art of Motion: Trajectories and Interpolation}
-\label{sec:art_of_motion}
+For six joints, nobody writes the table down by hand. Its columns have a simple meaning, and that is enough to calculate them. If only joint~$i$ turns, the whole rest of the arm turns around its axis $\vec a_i$ like a door around its hinge. The hand moves on a circle, at right angles to the line from the joint to the hand:
+\[
+\vec v=\vec a_i\times(\vec p_{\text{hand}}-\vec p_i),\qquad \vec\omega=\vec a_i
+\]
 
-Simply moving a robot from point A to point B is not enough. How it gets there is critically important. Should it move in a straight line? Or is it more important to get to the destination as quickly as possible, regardless of the path's shape? Should it move along a circular arc or a smooth curve?
+Walk along the arm once, as in forward kinematics, and note one column at each joint:
 
-The answers to these questions define the type of motion. Industrial controllers typically support several main types (or modes) of motion, each designed for its own set of tasks. The process of generating a path between points is called \textbf{trajectory planning}, and the process of calculating the intermediate points on this path is called \textbf{interpolation}.
+\begin{minted}{cpp}
+Matrix6d jacobian(const std::array<Joint, 6>& arm,
+                  const std::array<double, 6>& q) {
+    const Eigen::Vector3d hand = forward(arm, q).translation();
+    Matrix6d J;
+    Eigen::Isometry3d t = Eigen::Isometry3d::Identity();
+    for (int i = 0; i < 6; ++i) {
+        const Eigen::Vector3d axis = t.linear() * arm[i].axis;
+        J.col(i) << axis.cross(hand - t.translation()), axis;
+        t.rotate(Eigen::AngleAxisd(q[i], arm[i].axis));
+        t.translate(arm[i].offset);
+    }
+    return J;
+}
+\end{minted}
 
-\begin{figure}[h!]
-    \centering
-    % Placeholder for a diagram showing PTP vs LIN paths
-    \begin{infobox}{The Difference in TCP Path for Linear (LIN) and Joint (PTP) Motion}
-        An image showing two points in space, A and B. Two different TCP paths are drawn between them:
-        \begin{itemize}
-            \item A straight line, labeled "LIN (Linear Motion)".
-            \item A smooth, curved arc, labeled "PTP (Point-to-Point Motion)".
-        \end{itemize}
-        A note indicates that the TCP path for PTP motion is generally unpredictable.
-    \end{infobox}
-    \caption{The difference in the TCP's path for linear (LIN) and joint (PTP) motion.}
-    \label{fig:ptp_vs_lin}
-\end{figure}
+Let us check it with a piece of our move. At point~57, the hand is at $(550,\,122.5)$~mm, seen from above, and joint~1 turns at 24.86\textdegree{}/s, which is 0.434~radians per second. Alone, it would move the hand by
+\[
+0.434\cdot(-122.5,\;550)=(-53,\;239)~\text{mm/s}.
+\]
+We want $(0,\,250)$. So the other joints have to supply $(53,\,11)$: they push the hand outward, because joint~1 alone would lead it along a circle, and they add the last bit of speed. That is what ``six coordinated joints'' means, in two numbers.
 
-\subsection{Types of Robot Motion}
-Let's review the main types of motion that are standard in the industry.
-
-\begin{enumerate}
-    \item \textbf{Joint Space Motion (PTP / Joint Movement):} This is the most basic, fastest, and most energy-efficient type of motion.
-    \begin{itemize}
-        \item \textbf{The Gist:} The controller receives a start and end configuration for the joints. It performs interpolation directly in joint space, meaning it smoothly changes the angle of each joint from its initial to its final value. All joints start and stop moving simultaneously.
-        \item \textbf{TCP Trajectory:} Because the interpolation happens in joint space, the path that the TCP describes in Cartesian space is a complex curve and is generally unpredictable.
-        \item \textbf{System Requirements:} This mode does not require continuously solving the complex IK problem during motion. IK might be solved only once for the endpoint if it's specified in Cartesian coordinates.
-        \item \textbf{Application:} Used for fast "air moves" between operations where the path shape is not important, e.g., moving the tool from a workbench to a conveyor. The main goal is speed. This is often called PTP (Point-to-Point) motion.
-    \end{itemize}
-
-    \item \textbf{Linear Motion (LIN / Linear Movement):} This is one of the most in-demand motion types for technological operations.
-    \begin{itemize}
-        \item \textbf{The Gist:} The robot's TCP moves along a perfectly straight line from the start point to the end point. The tool's orientation can also change linearly (using SLERP interpolation of quaternions).
-        \item \textbf{TCP Trajectory:} Completely predictable—it is a straight-line segment.
-        \item \textbf{System Requirements:} This mode is very demanding on computational resources. To keep the TCP on a straight line, the controller must solve the inverse kinematics (IK) problem for the next point on the line in every single RT-cycle.
-        \item \textbf{Application:} Any task requiring a straight-line tool path: welding a straight seam, applying a sealant, laser cutting, or approaching an object directly.
-    \end{itemize}
-    
-    \item \textbf{Circular Motion (CIRC / Circular Movement):} This is a variant of Cartesian motion for operations along a circular arc.
-    \begin{itemize}
-        \item \textbf{The Gist:} The robot is given three points: a start, end, and an intermediate (via) point through which the arc must pass. The controller calculates the parameters of the circle and generates the TCP trajectory along it.
-        \item \textbf{System Requirements:} Like LIN motion, it requires continuous IK solving in the RT-cycle.
-        \item \textbf{Application:} Welding circular seams, processing fillets, or applying glue around a circular path.
-    \end{itemize}
-    
-    \item \textbf{Spline Motion (SPLINE / Spline Movement):} This is the most complex and flexible motion type, used for traversing smooth, complex curves.
-    \begin{itemize}
-        \item \textbf{The Gist:} The trajectory is defined by a set of control points, through which the controller constructs a mathematically smooth curve (e.g., a B-spline or NURBS). The robot moves along this curve, ensuring continuity of not only position but also velocity and sometimes acceleration.
-        \item \textbf{System Requirements:} Requires very complex planning algorithms and continuous IK solving.
-        \item \textbf{Application:} High-quality surface finishing, polishing, painting complex contours (e.g., a car body), where maximum smoothness of motion is critical.
-    \end{itemize}
-\end{enumerate}
-
-\subsection{Interpolation: Constructing the Path Between Points}
-\label{sec:interpolation}
-So, we have chosen a motion type, for example, linear (LIN). This means we have defined the geometric shape of the path—in this case, a straight-line segment. The next task for the planner is to discretize this geometric path into a sequence of intermediate points that the robot must pass through in each RT-cycle. This process of calculating intermediate values on a trajectory is called \textbf{interpolation}.
-
-Interpolation can be applied in Cartesian space (for LIN, CIRC, SPLINE motions) as well as in joint space (for PTP motions). The methods are similar in both cases.
-
-\paragraph{The Quality Criterion: Trajectory Smoothness}
-The main difference between interpolation methods lies in the level of smoothness (continuity) of the trajectory they provide. In mathematics, this is described by classes of continuity:
-\begin{itemize}
-    \item \textbf{C⁰ (Positional Continuity):} The path itself has no breaks, but its velocity can change instantaneously (in a jump). This leads to jerky movements.
-    \item \textbf{C¹ (Velocity Continuity):} Both position and velocity are continuous along the trajectory. The velocity changes smoothly, but the acceleration can still jump. The motion appears much smoother.
-    \item \textbf{C² (Acceleration Continuity):} Position, velocity, and acceleration are all continuous. This provides very smooth motion, as even the rate of velocity change is smooth. This minimizes \term{jerk}.
-\end{itemize}
-
-\paragraph{Primary Interpolation Methods}
-\begin{enumerate}
-    \item \textbf{Linear Interpolation:} The simplest method. An intermediate point is calculated by linearly blending the start and end points. For the path, this yields a straight line. This method only provides C⁰ continuity. At the points where trajectory segments join, the velocity changes abruptly, leading to theoretically infinite acceleration and jerk. In practice, this causes vibrations and mechanical shock.
-
-    \item \textbf{Polynomial Interpolation:} To achieve greater smoothness, a polynomial is used instead of a straight line.
-    \begin{itemize}
-        \item \textbf{3rd-order (Cubic) Polynomial:} Allows specifying not only the start and end positions but also the start and end velocities. This provides C¹ smoothness—the velocity at the segment joints will be continuous.
-        \item \textbf{5th-order Polynomial:} Allows specifying position, velocity, and acceleration at the start and end points. This ensures C² smoothness—both velocity and acceleration will be continuous at the joints, which minimizes jerk.
-    \end{itemize}
-
-    \item \textbf{Spline Interpolation:} For constructing long and complex trajectories that pass through many points, splines are used. A spline is a piecewise polynomial function. The trajectory is "stitched" together from several polynomial segments (e.g., cubic) in such a way that a desired level of smoothness (C¹ or C²) is ensured at their connection points ("knots"). The most popular types are B-splines and NURBS (Non-Uniform Rational B-Splines), which offer tremendous flexibility in controlling the shape and smoothness of the curve.
-\end{enumerate}
-
-\begin{tipbox}{Trade-off Between Smoothness and Complexity}
-The choice of interpolation method is always a compromise between the required smoothness of motion and the computational complexity of the algorithm. For fast PTP moves, cubic interpolation is often sufficient. For high-precision surface machining, however, complex splines are indispensable.
-\end{tipbox}
-
-% Section 4.3.4
-\subsection{Velocity Profiling: How a Robot Ramps Up and Down}
-\label{sec:velocity_profiling}
-
-We have defined the geometric path along which the robot should move (e.g., a straight line or an arc). But we still haven't answered the question: at what speed should it move at any given moment in time?
-
-A robot, like any physical object with mass, cannot instantly reach its cruising speed, nor can it stop instantaneously. It needs time to accelerate and decelerate. A \term{Velocity Profile} is the law that describes exactly how the robot's speed changes over time along the entire trajectory. The task of the planner is not just to guide the robot along a path, but to impose a velocity profile on this path that respects the robot's physical limitations on acceleration and jerk.
-
-\paragraph{1. The Trapezoidal Velocity Profile}
-This is the most common and simple profile to implement. Its velocity graph has the shape of a trapezoid, hence the name. It consists of three distinct phases:
-\begin{enumerate}
-    \item \textbf{Acceleration Phase (Constant Acceleration):} The robot starts moving and linearly increases its speed up to the specified maximum value. The acceleration in this phase is constant and positive.
-    \item \textbf{Constant Velocity Phase:} The robot moves at its maximum (cruising) speed. The acceleration is zero.
-    \item \textbf{Deceleration Phase (Constant Deceleration):} The robot linearly decreases its speed to zero just before reaching the end point. The acceleration is constant and negative.
-\end{enumerate}
-
-\begin{dangerbox}{The Problem with the Trapezoidal Profile: Infinite Jerk}
-Let's look at the acceleration graph. At the beginning and end of each phase, it changes \textbf{instantaneously}, in a jump (e.g., from zero to maximum, and then back to zero). Mathematically, this means that the \term{Jerk}, which is the derivative of acceleration, tends to infinity at these moments. Physically, this is equivalent to a \textbf{shock} or an impact. Although the robot is not colliding with anything, its mechanics and drives experience impact loads at the moments of acceleration start, transition to constant velocity, and start of deceleration.
-\end{dangerbox}
-
-\paragraph{2. The S-Curve Velocity Profile (Jerk-Limited)}
-To solve the problem of infinite jerk and make the motion smoother, the S-Curve profile is used. Its velocity graph resembles the letter 'S'.
-
-Unlike the trapezoidal profile, here the acceleration does not change in a jump but ramps up and down smoothly. This is achieved by introducing additional phases where it is the acceleration that changes, not the velocity. As a result, the acceleration graph takes on a trapezoidal shape, and the jerk graph becomes rectangular (i.e., the jerk is limited and constant during the periods of acceleration change).
-
-\begin{figure}[h!]
-    \centering
-    % Placeholder for a diagram comparing Trapezoidal and S-Curve profiles
-    \begin{infobox}{Comparison of Trapezoidal and S-Curve Profiles}
-        Comparative graphs for the two profiles. Two columns: "Trapezoidal Profile" and "S-Curve Profile". Each column contains three graphs stacked vertically: Velocity(t), Acceleration(t), and Jerk(t).
-        \begin{itemize}
-            \item \textbf{Trapezoidal:} Velocity is a trapezoid. Acceleration consists of rectangular pulses. Jerk shows infinite spikes (up/down arrows) at the points of discontinuity in acceleration.
-            \item \textbf{S-Curve:} Velocity is a smooth S-curve. Acceleration is a trapezoid. Jerk consists of rectangular pulses of finite height.
-        \end{itemize}
-    \end{infobox}
-    \caption{Comparison of Trapezoidal and S-Curve velocity profiles. The S-Curve profile eliminates infinite jerk, resulting in much smoother motion.}
-    \label{fig:velocity_profiles}
-\end{figure}
-
-\paragraph{The Importance of Jerk Control}
-At first glance, the difference may seem insignificant. But in practice, jerk control is critically important.
-\begin{itemize}
-    \item \textbf{Vibration Reduction:} Smoothly changing acceleration (limited jerk) significantly reduces vibrations and oscillations in the robot's structure. This directly impacts positioning accuracy, especially at the end of a movement.
-    \item \textbf{Increased Mechanical Lifespan:} The absence of shock loads reduces wear and tear on gearboxes, bearings, and other mechanical components.
-    \item \textbf{Quality of the Technological Process:} For tasks like transporting liquids, working with fragile objects, or applying coatings, the smoothness of motion is a key requirement.
-\end{itemize}
-
-\begin{tipbox}{Standard for Quality}
-The choice of velocity profile is a trade-off. The trapezoidal profile is simpler to calculate and allows reaching the goal slightly faster (as maximum acceleration is reached quicker). The S-curve profile requires more complex calculations but provides incomparably higher quality and safety of motion. In modern industrial controllers, the S-curve profile is the standard for most tasks.
-\end{tipbox}
-
-
-%==================== Section 4.4 (NEW)=====================
-\section{Boundaries of Possibility: Constraints and Safety}
-\label{sec:constraints_and_safety}
-
-An industrial robot, despite its power and flexibility, is a physical object. It is bound by the laws of mechanics; its components have finite strength, and its motors have finite power. Ignoring these constraints is a recipe not only for inaccurate task execution but also for serious mechanical failures, accidents, and a direct threat to personnel safety.
-
-Therefore, any professional control system must not only generate trajectories but also strictly control them to ensure they are physically achievable for the robot. This section will explore the types of constraints that exist and how the system ensures safe operation within these boundaries.
-
-% Section 4.4.1 (NEW)
-\subsection{Physical Constraints of the Robot}
-\label{sec:physical_constraints}
-
-Every component of the robot—from the joints to the end-effector—has its own operational limits. The task of the trajectory planner and the motion control core is to be aware of these limits and never exceed them. Let's examine the main types of constraints.
-
-\renewcommand{\arraystretch}{1.2} % Increase row spacing
-\begin{longtable}{p{0.15\linewidth} p{0.375\linewidth} p{0.375\linewidth}}
-    \caption{Types of Physical Constraints and Their Significance}\label{tab:physical_constraints}\\
-    \toprule % Thick line before the first row (header)
-    \textbf{Constraint} & \textbf{Physical Meaning \& Source} & \textbf{Consequence of Violation} \\
-    \addlinespace[3pt] % Added space after the header row
-    \toprule % Thick line immediately under the header row
-    \endfirsthead
-
-    \multicolumn{3}{c}{\tablename~\thetable{} -- continued from previous page} \\
-    \toprule % Thick line for continued header
-    \textbf{Constraint} & \textbf{Physical Meaning \& Source} & \textbf{Consequence of Violation} \\
-    \addlinespace[3pt] % Added space after the header row for continued tables
-    \toprule % Thick line for continued header
-    \endhead
-
-    \bottomrule % Thick line at the very end of the table
-    \endfoot
-
-    \bottomrule % Thick line for the last page of the table
-    \endlastfoot
-
-    % Table Content
-    \textbf{Joint Limits} &
-    The maximum and minimum rotation angle (or displacement) for each joint.
-    \textit{Source:} Determined by the robot's mechanical design, physical hard stops, and the length and flexibility of internal cables. &
-    A physical impact with the mechanical stop. This can damage the gearbox, the joint itself, or tear internal cabling. \\
-    \midrule % Thin line between data rows
-    \textbf{Velocity Limits} &
-    The maximum permissible speed for each joint and for the TCP (both linear and angular).
-    \textit{Source:} Limited by the maximum rotational speed of the servo motors, gearbox characteristics, and the cooling system. &
-    Overheating of motors, increased mechanical wear, loss of trajectory tracking accuracy. In the worst case, a drive fault leading to an emergency stop. \\
-    \midrule % Thin line between data rows
-    \textbf{Acceleration Limits} &
-    The maximum permissible acceleration for each joint and for the TCP.
-    \textit{Source:} Depends on the inertial properties of the links and the payload (the heavier the tool, the slower it must accelerate), as well as the maximum torque the motors can develop. &
-    Overloading of motors and gearboxes, strong vibrations in the structure, missed steps (for stepper motors), or loss of tracking (for servo drives). \\
-    \midrule % Thin line between data rows
-    \textbf{Jerk Limits} &
-    The maximum permissible rate of change of acceleration. Jerk is what we perceive as the "smoothness" or "sharpness" of a motion.
-    \textit{Source:} Not a hard physical limit, but rather a requirement for motion quality. High jerk is an impact load. &
-    Strong vibrations that degrade accuracy and can damage sensitive equipment (like a camera on the tool). Increased mechanical wear. Discomfort for the process (e.g., splashing liquids). \\
-    \midrule % Thin line between data rows
-    \textbf{Torque/Force Limits} &
-    The maximum torque that a joint drive can develop, or the maximum force that can be applied at the TCP.
-    \textit{Source:} Determined by the characteristics of the motor, gearbox, and the structural strength of the components. &
-    Tripping of the drive's protection mechanisms, overheating, or physical damage to the gearbox or robot links. \\
-    \midrule % Thin line between data rows
-    \textbf{Workspace Limits} &
-    The geometric region in which the robot's TCP can be located.
-    \textit{Source:} A consequence of the combination of the robot's link lengths and its joint limits. &
-    An attempt to move to an unreachable point, which results in a planner error or unpredictable behavior at the edge of the workspace. \\
-\end{longtable}
-
-\begin{tipbox}{Engineering Insight: Interconnected Constraints}
-All of these constraints are interconnected and must be considered as a whole. For example, the maximum achievable acceleration depends directly on the mass of the tool and payload. This is why industrial controllers always provide a way to define the payload parameters, so the system can automatically adjust its dynamic limits. The job of the trajectory planner is to generate a path and a velocity profile that satisfy \textbf{all} of these constraints simultaneously. This ensures that the motion is not only accurate but also safe for both the robot and its environment.
-\end{tipbox}
-
-% Section 4.4.2 (NEW)
-\subsection{Singularities: The "Dead Zones" of Configuration}
+\subsection{Singularities}
 \label{sec:singularities}
 
-In addition to physical constraints related to strength and power, robot manipulators also have purely geometric "peculiarities"—special configurations in which they lose their mobility. These configurations are called \term{singularities}.
-
-In a singular configuration, the robot loses the ability to move in one or more directions in Cartesian space. Simply put, there are positions of the arm from which it's impossible to move the tool in a certain direction, no matter how fast you spin the motors. These are the "dead zones" of motion.
-
-\paragraph{The Connection to the Jacobian}
-Mathematically, a singularity is a robot configuration in which the Jacobian matrix becomes \textbf{degenerate} (its determinant is zero). As we recall from \Cref{sec:velocity\_kinematics}, to calculate the joint velocities $\dot{\vec{q}}$, we need to find the inverse of the Jacobian, $J^{-1}$. If the matrix is degenerate, its inverse does not exist.
-
-Physically, this means that to create even a small TCP velocity in a certain "problematic" direction, infinitely high joint rotation speeds would be required, which is, of course, impossible.
-
-\paragraph{Typical Singularities of a 6-Axis Robot}
-For a standard 6-axis manipulator, three main types of singularities are typically identified.
-
-\begin{enumerate}
-    \item \textbf{Wrist Singularity:} Occurs when the axes of the fourth (J4) and sixth (J6) joints coincide (become collinear). In this configuration, the two joints try to perform the same job—rotating the tool around its own axis. The robot loses one degree of rotational freedom and cannot independently rotate the tool around all three axes. This is the most common singularity encountered when performing tasks that require large changes in orientation.
-
-    \item \textbf{Elbow Singularity:} Occurs when the robot's arm is fully straightened, and the second and third links form a straight line. In this position, the robot reaches the maximum radius of its workspace. From this point, it cannot move the TCP further away from itself in a straight line. Any attempt to do so would require "folding" the elbow, meaning the motion would no longer be along the radius.
-
-    \item \textbf{Shoulder Singularity:} Occurs when the center of the robot's wrist (the point where the axes of the last three joints intersect) lies on the same vertical line as the axis of rotation of the first, base joint. In this configuration, the robot cannot move its wrist in a certain direction, as it would require a simultaneous motion of both the shoulder and the base, which conflict with each other in this specific point.
-\end{enumerate}
+Look at the straight arm in Figure~\ref{fig:jacobian}. Both joints push the hand in the same direction. No combination of speeds moves it outward or inward. The arm has lost a direction, and $J$ has no inverse. Such a pose is a \term{singularity}.
 
 \begin{figure}[h!]
     \centering
-    % Placeholder for a diagram showing the three main types of singularities
-    \begin{infobox}{Common Singularity Types for a 6-Axis Manipulator}
-        An illustration of three singularity types with schematic drawings of a 6-axis robot.
-        \begin{itemize}
-            \item \textbf{Wrist Singularity:} Shows the robot where the axes of joints 4 and 6 have aligned (become parallel). Caption: "Axes J4 and J6 are parallel."
-            \item \textbf{Shoulder Singularity:} Shows the robot where the center of the wrist (the intersection point of axes J4, J5, J6) lies on the same vertical line as the axis of rotation of the first joint (J1). Caption: "Wrist center is on the J1 axis."
-            \item \textbf{Elbow Singularity:} Shows the robot with its "arm" fully extended, where the second and third links form a straight line. Caption: "Links J2 and J3 are fully extended."
-        \end{itemize}
-    \end{infobox}
-    \caption{The three primary types of singularities for a 6-axis manipulator.}
+    \includegraphics[width=\textwidth]{jacobian}
+    \caption{The arrows show where each joint pushes the hand; they are the columns of the Jacobian. Bent arm: two directions, any movement is possible. Straight arm: both arrows are parallel, and one direction is gone.}
+    \label{fig:jacobian}
+\end{figure}
+
+A six-axis arm with a standard wrist has three of them (Figure~\ref{fig:singularity_types}).
+
+\begin{figure}[h!]
+    \centering
+    \includegraphics[width=\textwidth]{singularities}
+    \caption{Three singularities of a six-axis arm. Wrist: axes 4 and 6 line up. Elbow: the arm is fully stretched. Shoulder: the wrist sits on the axis of joint 1.}
     \label{fig:singularity_types}
 \end{figure}
 
-\begin{dangerbox}{DANGER: Why Singularities are Dangerous}
-Motion \textit{near} a singularity is just as dangerous as passing through it. As the robot approaches a singular configuration, the required velocities of some joints start to increase dramatically. If the trajectory planner does not account for this, it can generate a command that requires one of the motors to rotate at a speed tens of times higher than its physical limit. This will lead to an emergency stop, strong vibrations, and potential damage to the robot.
-\end{dangerbox}
+\subsubsection*{With numbers}
 
-\paragraph{Methods for Avoiding and Handling Singularities}
-A professional controller must know how to work with singularities. Various strategies are used for this:
-\begin{itemize}
-    \item \textbf{Detection and Avoidance:} The trajectory planner analyzes the future path, and if it passes too close to a singular point, it tries to alter it—for example, by slightly changing the tool's orientation.
-    \item \textbf{Configuration Change:} If there are multiple IK solutions for a target point (e.g., "elbow up" and "elbow down"), the controller can automatically switch to the configuration that is further away from a singularity.
-    \item \textbf{Damped Least Squares (DLS) in IK:} This is a mathematical method used in numerical IK solvers. When the robot approaches a singularity, this method artificially "damps" the motion in the problematic direction, sacrificing trajectory tracking accuracy but avoiding infinite joint velocities. The robot will slightly deviate from the commanded path but will not break.
-    \item \textbf{Warning and Stoppage:} In the simplest cases, if avoiding the singularity is impossible, the system should issue a clear warning to the operator and stop the program execution before reaching the dangerous point.
-\end{itemize}
+For the two-link arm, the Jacobian fits on one line:
+\[
+J=\begin{pmatrix}
+-L_1\sin q_1-L_2\sin(q_1+q_2) & -L_2\sin(q_1+q_2)\\
+\phantom{-}L_1\cos q_1+L_2\cos(q_1+q_2) & \phantom{-}L_2\cos(q_1+q_2)
+\end{pmatrix},\qquad \det J=L_1L_2\sin q_2
+\]
 
+The determinant says how much room is left before trouble. It depends only on the elbow. With the elbow at 90\textdegree{} it is 0.16. At 5\textdegree{} it is 0.014, and with a straight arm it is zero.
 
-
-% Section 4.5
-\section{Beyond Geometry: An Introduction to Dynamics}
-\label{sec:dynamics}
-
-So far, we have been talking about motion in terms of geometry—trajectories, positions, velocities, accelerations. This is the world of \term{kinematics}. Kinematics answers the question, "How does the body move?", but it completely ignores the question, "Why does it move that way?". It does not account for the masses, forces, or torques required to create this motion.
-
-This is where \term{dynamics} comes in. Dynamics is the branch of mechanics that studies the motion of bodies under the action of applied forces. It relates the accelerations of the robot's links to the torques that its motors must develop to create these accelerations, taking into account masses, inertia, and external forces.
-
-\begin{tipbox}{Kinematics vs. Dynamics: The Key Difference}
-\begin{itemize}
-    \item \textbf{Kinematics} is the road map. It shows how to get from point A to point B.
-    \item \textbf{Dynamics} is the physics of the car. It tells you what engine power you need to climb a hill on this route, how much fuel will be consumed, and whether the car will tip over on a sharp turn.
-\end{itemize}
-\end{tipbox}
-
-\paragraph{Why Do We Need Dynamics if We Have Powerful Servos?}
-At first glance, it might seem that if a robot has powerful motors with a large torque reserve, one could neglect complex dynamic calculations. After all, the servo drive with its internal feedback loop will try its best to follow the given trajectory. In most simple cases, this is indeed true. But for high-performance and precision systems, considering dynamics becomes critically important for several reasons:
-
-\begin{enumerate}
-    \item \textbf{Calculating Required Torques (Feed-forward Control):} Instead of forcing the drive's PID controller to "blindly" fight against inertia and gravity, we can pre-calculate exactly what torque the motor will need at any given moment and proactively feed this value to the drive. This significantly reduces the tracking error and allows for faster and more precise movements.
-
-    \item \textbf{Motion Planning with Load Awareness:} A dynamic model allows the planner to generate trajectories that are feasible for a robot with a specific tool and payload. The planner will know that it needs to accelerate more slowly with a heavy part.
-
-    \item \textbf{Force Control with Feedback:} For tasks requiring control of the interaction force with the environment (polishing, assembly with a press-fit), the dynamic model allows separating the torques needed to overcome inertia and gravity from the torques arising from contact with the external world.
-
-    \item \textbf{Accurate Modeling and Digital Twins:} Creating a high-fidelity digital twin of a robot, whose behavior is identical to the real one, is impossible without a complete dynamic model. This is necessary for offline programming and simulation of complex technological processes.
-
-    \item \textbf{Compensation of Disturbances:} A dynamic model allows for active compensation of predictable disturbances, such as the force of gravity (which acts differently on the joints in different configurations) or Coriolis forces (which arise during the simultaneous rotation of several links).
-\end{enumerate}
-
-\paragraph{The Equation of Motion for a Manipulator}
-In general form, the equation describing the dynamics of a robot looks like this:
-$$ M(q)\ddot{q} + C(q, \dot{q})\dot{q} + G(q) + F(\dot{q}) = \tau $$
-Let's break down its components conceptually:
-\begin{itemize}
-    \item $M(q)\ddot{q}$ — \textbf{Inertial forces.} This is the main term of the equation. $M(q)$ is the mass matrix (or inertia matrix), which depends on the robot's configuration $q$. It shows how "hard" it is to accelerate the robot in a given pose. $\ddot{q}$ is the vector of joint accelerations.
-    \item $C(q, \dot{q})\dot{q}$ — \textbf{Coriolis and centrifugal forces.} These forces arise from the rotation of the links. They depend on both the position $q$ and the velocities $\dot{q}$. At low speeds, their influence is small, but during fast movements, they become significant.
-    \item $G(q)$ — \textbf{Gravitational forces.} This is the vector of torques that the motors must apply just to hold the robot's arm in the current position $q$, counteracting the force of gravity.
-    \item $F(\dot{q})$ — \textbf{Frictional forces.} These describe the friction in the joints, which depends on the velocity $\dot{q}$.
-    \item $\tau$ — \textbf{Torques at the drives.} This is the resulting vector of torques that the motors must develop for all this motion to take place.
-\end{itemize}
-
-\begin{tipbox}{Engineering Insight: Why 99\% of Controllers Manage with Just Kinematics}
-The development and, more importantly, the precise identification of parameters for a full dynamic model (masses, centers of gravity, inertia tensors of each link) is an extremely complex and expensive task. For most standard tasks (welding, pick-and-place), it is sufficient to have:
-\begin{itemize}
-    \item Powerful servo drives with fast local control loops.
-    \item A large torque margin in the motors.
-    \item Limited speeds and accelerations, where complex dynamic effects (like Coriolis forces) are not so significant.
-\end{itemize}
-Under these conditions, the PID regulators of the drives can handle the compensation of dynamics "on the fly." However, as soon as we move to high-performance machining or force-torque control tasks, an explicit consideration of dynamics becomes unavoidable.
-\end{tipbox}
-
-% Section 4.5
-\section{Chasing Microns: Metrology and Precision in Robotics}
-\label{sec:metrology}
-
-In the specifications of any industrial robot, you will find impressive numbers: repeatability of ±0.02 mm, positioning accuracy... But what do these numbers actually mean? And why can a robot with stated high repeatability systematically miss its target by a whole millimeter?
-
-The answers to these questions are provided by \term{metrology}—the science of measurement, methods and means of ensuring its unity, and ways of achieving the required accuracy. For a robotics engineer, understanding the basics of metrology is critically important, as it allows for the correct interpretation of robot characteristics and the ability to combat its imperfections.
-
-% Section 4.5.1
-\subsection{Accuracy, Repeatability, and Resolution}
-\label{sec:accuracy_repeatability}
-
-In everyday language, the words "accuracy" and "repeatability" are often used as synonyms, but in engineering, they are completely different, independent characteristics.
+Now move the hand outward at 100~mm/s and watch the elbow joint (Figure~\ref{fig:singular_speed}). At 90\textdegree{} it turns at a relaxed 20\textdegree{}/s. At 10\textdegree{} it needs 164\textdegree{}/s, and at 2\textdegree{} more than 800. The speed limit of the joint is somewhere in between, and beyond it the path is lost.
 
 \begin{figure}[h!]
     \centering
-    % Placeholder for the classic four-target diagram
-    \begin{infobox}{The Difference Between Accuracy and Repeatability}
-        An illustration of four targets to explain the concepts:
-        \begin{itemize}
-            \item \textbf{Accurate \& Repeatable:} All shots are tightly clustered in the center of the target (the bullseye).
-            \item \textbf{Inaccurate \& Repeatable:} All shots are tightly clustered together, but off-center (e.g., in the top right corner).
-            \item \textbf{Accurate \& Not Repeatable:} The shots are widely scattered, but their average position is in the center of the target.
-            \item \textbf{Inaccurate \& Not Repeatable:} The shots are widely scattered, and their average position is far from the center.
-        \end{itemize}
-    \end{infobox}
-    \caption{An illustration of the difference between accuracy and repeatability.}
+    \includegraphics[width=0.85\textwidth]{singular_speed}
+    \caption{How fast must the elbow turn to move the hand outward at 100~mm/s? Calculated for two links of 0.4~m. Damping keeps the joint slow, but then the hand no longer follows the order.}
+    \label{fig:singular_speed}
+\end{figure}
+
+The pose itself is rarely the problem. The neighborhood is. Close to a wrist singularity, turning the tool sideways at a modest 10\textdegree{}/s takes 115\textdegree{}/s of joint~4 when joint~5 is at 5\textdegree{}. At 1\textdegree{} it takes 573\textdegree{}/s, which is more than most arms can do. On the screen the path is a calm straight line. In the cell, the wrist whips around.
+
+What can be done:
+\begin{itemize}
+    \item \textbf{Avoid it.} Tilt the tool by a few degrees or move the part. This is the programmer's first choice.
+    \item \textbf{Use a joint move.} Joint moves pass through singularities without noticing them.
+    \item \textbf{Damp it.} The solver is allowed to leave the path slightly in return for sane joint speeds. Instead of $J^{-1}$ it uses $J^T(JJ^T+\lambda^2 I)^{-1}$, which behaves well even when $J$ has no inverse. This is called damped least squares. The price is visible in Figure~\ref{fig:singular_speed}: at an elbow angle of 10\textdegree{}, the hand reaches only 28 of the 100~mm/s. That is fine for moving the arm by hand. In the middle of a weld it is a defect.
+    \item \textbf{Stop.} If a joint speed limit would be broken, stop before the point and say why.
+\end{itemize}
+
+\section{From A to B}
+\label{sec:art_of_motion}
+
+``Go to B'' leaves one question open: along which path? Robots offer a handful of answers.
+
+\begin{table}[h!]
+    \centering
+    \caption{Motion types}
+    \label{tab:motion_types}
+    \renewcommand{\arraystretch}{1.2}
+    \begin{tabular}{P{0.12\textwidth} P{0.4\textwidth} P{0.36\textwidth}}
+        \toprule
+        \textbf{Type} & \textbf{Path of the tool} & \textbf{Good for} \\
+        \midrule
+        PTP & A curve; each joint simply goes from its start to its end angle & Fast moves through free space \\
+        LIN & A straight line & Welding, gluing, approaching a part \\
+        CIRC & An arc through three points & Round seams and edges \\
+        SPLINE & A smooth curve through many points & Polishing, painting \\
+        \bottomrule
+    \end{tabular}
+\end{table}
+
+PTP is the fastest and simplest: interpolate six angles, done. The tool path is perfectly repeatable, but it is not a straight line. Between the ends of our line, it would swing out by 57~mm (Figure~\ref{fig:ptp_vs_lin}). Check it before you put a fixture there.
+
+\begin{figure}[h!]
+    \centering
+    \includegraphics[width=0.75\textwidth]{lin_ptp}
+    \caption{The two ends of our 500~mm line, and two ways between them. PTP is computed in joint space, LIN in the space of the table.}
+    \label{fig:ptp_vs_lin}
+\end{figure}
+
+LIN costs more. The line is cut into small steps, and every step needs its own inverse kinematics. The planner does this ahead of time, outside the real-time loop, at one point every 20~ms. Figure~\ref{fig:joints_lin} shows the result for our move: a straight line for the tool is a set of curves for the joints.
+
+\begin{figure}[h!]
+    \centering
+    \includegraphics[width=0.9\textwidth]{joints_lin}
+    \caption{Joint angles during our 500~mm line, calculated with the arm model that ships with RDT. Joint~4 stays at zero, and joint~6 turns with joint~1 to keep the gripper from twisting.}
+    \label{fig:joints_lin}
+\end{figure}
+
+In a PTP move all joints should start and stop together. The usual method: find the joint that needs the most time, let it run at its limit, and slow the others down to match. Careful: this is not always the joint with the longest way to go. The last joint often turns nearly twice as fast as the first one, so the first may need more time for a smaller angle.
+
+\section{How Fast, and When?}
+\label{sec:velocity_profiling}
+
+The path says where. The \term{velocity profile} says when. A heavy arm cannot jump to full speed, so the simplest honest profile is a trapezoid: speed up, cruise, slow down.
+
+Here is our move: 500~mm at 250~mm/s, with RDT's default acceleration of 500~mm/s\textsuperscript{2}.
+\begin{enumerate}
+    \item Speeding up takes $v/a = 0.5$~s. Slowing down takes the same.
+    \item Together the two ramps cover $v^2/a = 125$~mm.
+    \item The remaining 375~mm at full speed take 1.5~s.
+\end{enumerate}
+Total: \textbf{2.5 seconds}. At one point every 20~ms, that makes 125 points.
+
+\begin{figure}[h!]
+    \centering
+    \includegraphics[width=\textwidth]{profiles}
+    \caption{Our 500~mm move with two profiles. The trapezoid is faster, but its acceleration jumps. The S-curve limits the jerk and takes 0.2~s longer. (Jerk limit in this example: 2.5~m/s\textsuperscript{3}.)}
+    \label{fig:velocity_profiles}
+\end{figure}
+
+Short moves never reach full speed. For anything under 125~mm, the arm has to brake before it gets there. A 50~mm move at the same settings peaks at 158~mm/s, and raising the speed in the program changes nothing. Operators find this out sooner or later and blame the controller.
+
+\subsection{The jump in the trapezoid}
+
+At each corner of the trapezoid, the acceleration changes in an instant. The arm feels it as a knock. The rate of change of acceleration is called \term{jerk}, and here it is infinite in theory and a vibration in practice.
+
+An \term{S-curve} profile ramps the acceleration up and down instead (Figure~\ref{fig:velocity_profiles}, right). The arm shakes less, settles sooner at the end and lives longer. The price is a slightly longer move and more algebra: seven phases instead of three. Commercial controllers use profiles of this kind.
+
+How much longer? There is a simple rule. The trapezoid takes $d/v+v/a$. The S-curve adds the time that the acceleration needs to build up, $a/j$, where $j$ is the limit for the jerk. In our example, 2.5~m/s\textsuperscript{3} means that the full acceleration is reached after 0.2~s:
+\[
+T=\frac dv+\frac va+\frac aj=2.0+0.5+0.2=2.7~\text{s}
+\]
+The rule holds as long as the move is long enough to reach full speed. Halve the jerk, and the arm is twice as gentle for another 0.2~s. For most jobs, that is a bargain.
+
+You do not have to decide on the first day. If the profile is a replaceable part of the planner (Section~\ref{sec:strategy}), start with the trapezoid and exchange it when the arm complains.
+
+\subsection{Polynomials and splines}
+\label{sec:interpolation}
+
+A profile with corners is not the only option. Two others appear in every robotics library. With $\tau=t/T$ running from 0 to 1 over a move of length $d$:
+
+\begin{table}[h!]
+    \centering
+    \caption{Smooth curves from standstill to standstill}
+    \label{tab:polynomials}
+    \renewcommand{\arraystretch}{1.3}
+    \begin{tabular}{P{0.16\textwidth} P{0.26\textwidth} P{0.14\textwidth} P{0.3\textwidth}}
+        \toprule
+        \textbf{Curve} & \textbf{Position} & \textbf{Peak speed} & \textbf{Character} \\
+        \midrule
+        Cubic & $d\,(3\tau^2-2\tau^3)$ & $1.5\,d/T$ & Smooth speed; the acceleration jumps at both ends \\
+        Quintic & $d\,(10\tau^3-15\tau^4+6\tau^5)$ & $1.875\,d/T$ & Speed and acceleration are zero at both ends \\
+        \bottomrule
+    \end{tabular}
+\end{table}
+
+They are short to write and easy on the mechanics. But they touch the top speed only for a moment. With the same limit of 250~mm/s, our line would take 3.75~s with the quintic, instead of 2.5~s with the trapezoid. For short moves of single joints they are excellent. For a long weld at constant speed they are the wrong tool.
+
+For a path through many points, use a \term{spline}: one polynomial per section, joined so that speed and acceleration do not jump at the seams. Check which kind you have. Some splines pass \emph{through} the given points. Others, such as B-splines, are only pulled toward them, which surprises anyone who has taught those points by hand.
+
+\subsection{Limits}
+\label{sec:physical_constraints}
+
+A profile is only as good as the limits behind it.
+
+\begin{table}[h!]
+    \centering
+    \caption{Limits that a planner must respect}
+    \label{tab:physical_constraints}
+    \renewcommand{\arraystretch}{1.2}
+    \begin{tabular}{P{0.18\textwidth} P{0.34\textwidth} P{0.36\textwidth}}
+        \toprule
+        \textbf{Limit} & \textbf{Comes from} & \textbf{If you ignore it} \\
+        \midrule
+        Joint angle & End stops, cables inside the arm & A collision with the end stop, torn cables \\
+        Speed & Motor and gearbox & The drive trips \\
+        Acceleration & Motor torque, load & The arm lags behind and shakes \\
+        Jerk & Stiffness of the structure & Vibration, wear \\
+        Torque & Motor, gearbox & Overheating, broken gears \\
+        \bottomrule
+    \end{tabular}
+\end{table}
+
+They depend on each other. With a heavier load, the same motor torque gives less acceleration. That is why a controller asks for the weight of the tool, and why a wrong answer to that question shows up as shaking.
+
+\section{Forces: A Short Look at Dynamics}
+\label{sec:dynamics}
+
+So far, the arm had no weight. \term{Dynamics} adds it. The equation of motion tells how much torque $\tau$ each motor must deliver:
+\[
+\tau = \underbrace{M(q)\,\ddot q}_{\text{inertia}} + \underbrace{C(q,\dot q)\,\dot q}_{\text{Coriolis, centrifugal}} + \underbrace{G(q)}_{\text{gravity}} + \underbrace{F(\dot q)}_{\text{friction}}
+\]
+
+What is it good for? Without it, a drive notices the load only after the arm has fallen behind, and then corrects. With it, the controller can send the expected torque along with the position, and the drive has much less to correct. This is \term{feed-forward}. The same model lets a robot feel an unexpected contact, by comparing the expected torque with the measured one.
+
+The hard part is not the equation but the numbers: mass, center of gravity and inertia of every link, plus friction that changes with temperature. Do you need them? At modest speeds, no. The control loops inside the drives absorb the rest, and the calculations in this book do without. For a heavy arm at full speed, there is no way around them.
+
+\section{Accuracy}
+\label{sec:metrology}
+
+A data sheet says ``repeatability $\pm0.03$~mm''. Your robot misses the hole by a millimeter. Nobody lied.
+
+\begin{figure}[h!]
+    \centering
+    \includegraphics[width=\textwidth]{accuracy}
+    \caption{Accuracy is the distance from the center of the shots to the target. Repeatability is how tightly they are grouped. Factory robots typically look like the second picture.}
     \label{fig:accuracy_vs_repeatability}
 \end{figure}
 
 \begin{itemize}
-    \item \textbf{\term{Accuracy}:} This characteristic shows how close the \textit{average position} of the TCP from multiple attempts is to the specified (target) point. In simple terms, accuracy is the absence of \textbf{systematic error}. A robot can be inaccurate but very repeatable.
-
-    \item \textbf{\term{Repeatability} (or Precision):} This characteristic shows how close to each other the TCP positions are after multiple approaches to the same target point from the same direction. Repeatability is a measure of the \textbf{scatter}, or random error. It is the robot's ability to hit the same spot over and over again, even if that spot is the wrong one.
-
-    \item \textbf{\term{Resolution}:} This is the smallest increment of movement that the control system can command the robot to make. It is determined by the resolution of the encoders, the precision of the DAC, and other factors. High resolution does not guarantee either high accuracy or high repeatability.
+    \item \term{Repeatability}: how closely the robot returns to a point it has already visited. This is the number in the data sheet, measured as described in ISO~9283~\cite{iso9283}.
+    \item \term{Accuracy}: how close it comes to a point given in coordinates. This is often ten times worse, and it is often missing from the data sheet.
+    \item \term{Resolution}: the smallest step it can make. Good resolution guarantees neither of the other two.
 \end{itemize}
 
-\begin{tipbox}{The Archer Analogy}
-For most industrial tasks (welding, assembly, pick-and-place), \textbf{repeatability is far more important than absolute accuracy}. Imagine two archers.
-The first archer (inaccurate but repeatable) always hits the target 5 cm to the right of the bullseye. It's easy to "calibrate" him: just tell him to aim 5 cm to the left.
-The second archer (accurate but not repeatable) scatters his shots randomly, but their average is centered on the bullseye. His actions are unpredictable, and it's impossible to calibrate him.
-In industry, the first archer is always preferred. If a robot always misses by 0.5 mm in the same direction, this error is easily compensated by simply adjusting the target point in the program. If the robot has a large scatter (poor repeatability), its behavior is unpredictable, and compensating for such an error is impossible.
-\end{tipbox}
+If you teach points by hand, only repeatability matters, because the robot simply returns to where it has been. As soon as coordinates come from a camera or a CAD file, you need accuracy.
 
-% Section 4.5.2
-\subsection{Sources of Error: Systematic and Random}
+\begin{table}[h!]
+    \centering
+    \caption{Where the error comes from}
+    \label{tab:robot-error-analysis}
+    \renewcommand{\arraystretch}{1.2}
+    \begin{tabular}{P{0.2\textwidth} P{0.4\textwidth} P{0.14\textwidth} P{0.14\textwidth}}
+        \toprule
+        \textbf{Source} & \textbf{What happens} & \textbf{Hurts} & \textbf{Fixable} \\
+        \midrule
+        Geometry & Links and zero positions differ from the model & accuracy & yes \\
+        Tool or user frame & Measured carelessly & accuracy & yes \\
+        Load & The arm bends under weight & accuracy & mostly \\
+        Heat & A steel arm 1~m long grows 0.23~mm when it warms up by 20~\textdegree C & accuracy & partly \\
+        Backlash & Play in the gears on every change of direction & both & partly \\
+        Encoder noise, vibration & Random scatter & repeatability & no \\
+        \bottomrule
+    \end{tabular}
+\end{table}
 
-Errors in a robot's operation arise from a multitude of causes, which can be divided into two large groups.
-
-\paragraph{1. Systematic (Deterministic) Errors}
-These are errors that have a constant character and can be predicted and, therefore, compensated for. They are the main influence on the robot's \textbf{accuracy}.
+A constant error can be measured and subtracted. A random one cannot. That is the whole idea of \term{calibration}, and it comes in three sizes:
 \begin{itemize}
-    \item \textbf{Geometric Errors:} This is the primary cause of inaccuracy. They arise from discrepancies between the robot's real geometry and its mathematical model. Examples include: inaccuracies in the DH-parameters (the real link length differs from the one in the model), non-parallelism or non-perpendicularity of joint axes, and encoder zero offset.
-    \item \textbf{Load-Related Errors (Compliance):} Under the weight of the tool and payload, the robot's links elastically deform (bend). %, and backlash is taken up in the gearboxes. 
-    This leads to a displacement of the TCP that depends on the current pose and the load.
-    \item \textbf{Calibration Errors:} Errors made during the calibration of the tool (TCP offset) or user coordinate systems (User Frames).
-    \item \textbf{Thermal Drift:} As motors and gearboxes heat up during operation, the thermal expansion of materials leads to changes in the robot's geometry and shifts in the encoder zeros. This error accumulates over time.
+    \item \textbf{The arm.} Measure the flange with an external instrument in dozens of poses, then adjust the model until it agrees. Done at the factory and after a repair.
+    \item \textbf{The tool.} Touch one fixed tip from several directions. The only TCP that fits all of them is the right one. Done after every tool change.
+    \item \textbf{The user frame.} Touch three points on the table. Done whenever the table moves.
 \end{itemize}
 
-\paragraph{2. Random (Stochastic) Errors}
-These are unpredictable errors that cause a scatter of positions and affect \textbf{repeatability}.
-\begin{itemize}
-    %\item \textbf{Backlash in Gearboxes:} The mechanical clearance in the gears, which means the output position of the gearbox can be slightly different even for the same input position, especially when the direction of motion changes.
-    \item \textbf{Sensor Noise:} Noise and discretization errors in the encoders.
-    \item \textbf{Vibrations:} External vibrations from other equipment or internal ones caused by the robot's own movement.
-\end{itemize}
+The first needs a laser tracker and a specialist. The other two you can do yourself, and most of the accuracy is won there.
 
-\paragraph{3. Mixed Errors (Backlash in Gearboxes) :}
-Mechanical play (or "slop") in gear transmissions is a classic source of error that has both a predictable systematic component and an unpredictable random component.
+If parts are off by a constant amount, start from the bottom of this list. It is almost always the table or the tool, and almost never the mathematics.
 
-\begin{itemize}
-    \item \textbf{Systematic Component:} The fixed, measurable amount of "slop" that occurs during a reversal of motion. For example, the motor must rotate an extra 0.1 degrees to take up the play before the link moves. This is a predictable offset that can be compensated in software (\term{backlash compensation}).
+\section{Calibration You Can Do Yourself}
+\label{sec:calibration_howto}
 
-    \item \textbf{Random Component:} The small, unpredictable variations in position that occur each time the backlash is taken up. Due to friction and micro-geometry, the gears don't re-engage in the exact same way on every cycle. This variability contributes to the random error and affects the robot's repeatability.
-\end{itemize}
+\subsection{The table: three touches}
 
-\renewcommand{\arraystretch}{1.2} % Increase row spacing
-\begin{longtable}{p{0.2\linewidth} p{0.4\linewidth} p{0.15\linewidth} p{0.15\linewidth}}
-    \caption{Analysis of Robot Error Sources and Compensability}\label{tab:robot-error-analysis}\\
-    \toprule % Thick line before the first row (header)
-    \textbf{Error Type} & \textbf{Source} & \textbf{Affects} & \textbf{Compensable?} \\
-    \addlinespace[3pt] % Added space after the header row
-    \toprule % Thick line immediately under the header row
-    \endfirsthead
+Mount a pointed tool and touch three points on the table: the corner $P_0$, a point $P_X$ along the edge that shall become the X axis, and any point $P_{XY}$ further inside. These three points define a plane and a direction, which is everything a frame needs:
+\[
+\vec x=\frac{P_X-P_0}{|P_X-P_0|},\qquad
+\vec z=\frac{\vec x\times(P_{XY}-P_0)}{|\vec x\times(P_{XY}-P_0)|},\qquad
+\vec y=\vec z\times\vec x
+\]
 
-    \multicolumn{4}{c}{\tablename~\thetable{} -- continued from previous page} \\
-    \toprule % Thick line for continued header
-    \textbf{Error Type} & \textbf{Source} & \textbf{Affects} & \textbf{Compensable?} \\
-    \addlinespace[3pt] % Added space after the header row for continued tables
-    \toprule % Thick line for continued header
-    \endhead
+\begin{minted}{cpp}
+Eigen::Isometry3d userFrame(const Vector3d& p0, const Vector3d& px,
+                            const Vector3d& pxy) {
+    const Vector3d x = (px - p0).normalized();
+    const Vector3d z = x.cross(pxy - p0).normalized();
+    const Vector3d y = z.cross(x);
+    Eigen::Isometry3d t = Eigen::Isometry3d::Identity();
+    t.linear() << x, y, z;                  // the axes are the columns
+    t.translation() = p0;
+    return t;                                    // base <- user
+}
+\end{minted}
 
-    \bottomrule % Thick line at the very end of the table
-    \endfoot
+In Chapter~\ref{ch:space}, our table stood exactly at $(600,\,-200,\,100)$~mm, turned by exactly 90\textdegree{}. Real tables are not that polite. Suppose the three touches are these:
+\[
+P_0=(600,\,-200,\,100),\quad P_X=(599.2,\,300,\,101.1),\quad P_{XY}=(300,\,-199.1,\,99.6)
+\]
+The function returns a table that is turned by 90.09\textdegree{} and tilted by 0.08\textdegree{} and 0.13\textdegree{}. That sounds like nothing. For the far end of our line it is more than a millimeter.
 
-    \bottomrule % Thick line for the last page of the table
-    \endlastfoot
+\textbf{Touch points that are far apart.} If you miss $P_X$ by 0.2~mm and it is only 50~mm from the corner, the X axis is off by 0.23\textdegree{}, and a point half a meter away is off by 2~mm. With $P_X$ at 500~mm, the same slip costs 0.2~mm.
 
-    % Table Content
-    \textbf{Geometric Errors} & Model inaccuracies & Accuracy & Yes \\
-    \midrule % Thin line between data rows
-    \textbf{Compliance} & Link deformation under load & Accuracy & Yes \\
-    \midrule % Thin line between data rows
-    \textbf{Calibration} & TCP or frame errors & Accuracy & Yes \\
-    \midrule % Thin line between data rows
-    \textbf{Thermal Drift} & Heating effects & Accuracy & Partial \\
-    \midrule % Thin line between data rows
-    \textbf{Backlash (Mixed)} & Gear play: steady load and reversals & Both & Partial \\
-    \midrule % Thin line between data rows
-    \textbf{Sensor Noise} & Encoder quantization, EMI & Repeatability & No \\
-    \midrule % Thin line between data rows
-    \textbf{Vibrations} & Mechanical excitation & Repeatability & No \\
-\end{longtable}
+\subsection{The tool: four touches}
 
-% Section 4.5.3
-\subsection{The Fix: Compensation and Calibration}
+Now the length and the direction of the tool. Fix a sharp pin somewhere in the cell. Drive the tip of the tool onto it, note the pose of the flange, tilt the tool, touch the same pin again. Four times, each time tilted in another direction (Figure~\ref{fig:calibration}).
 
-The fight for microns is a process of measuring, modeling, and compensating for the errors listed above. This process is called \term{calibration}.
+In every touch, the tip is at the same place $\vec p$. The tool $\vec t$ is also always the same, seen from the flange. So for each touch, with the flange at $R_i,\,\vec d_i$:
+\[
+R_i\,\vec t+\vec d_i=\vec p
+\]
 
-\begin{tipbox}{Engineering Insight: Accuracy is Earned, Not Given}
-Accuracy is not an innate property of a robot but a result achieved through the process of calibration and maintenance. Without regular checks and recalibration, even the most precise robot will lose its characteristics over time.
-\end{tipbox}
+Six unknowns, three in $\vec t$ and three in $\vec p$, and every touch brings three equations. Two touches look like enough, but they are not: along the axis around which you tilted, nothing changes, so that direction stays unknown. With four, there are more equations than unknowns, and the errors of the single touches partly cancel out:
 
-Calibration procedures can be divided into several levels:
-\begin{description}
-    \item[Level 1: Kinematic Calibration (Model Calibration):] This is the most complex and fundamental procedure. Using high-precision external measurement systems (like laser trackers or coordinate measuring machines), the actual TCP positions are measured in dozens of different configurations. Based on this data, special algorithms are used to refine the robot's mathematical model—its DH-parameters. This allows compensating for most of the systematic geometric errors.
-    
-    \item[Level 2: Tool Calibration (TCP Calibration):] This involves determining the exact offset of the TCP relative to the robot's flange. It is usually performed by touching a single point in space from several different orientations.
-    
-    \item[Level 3: User Frame Calibration:] This involves teaching the system the position and orientation of a part or a jig by showing the robot 3-4 characteristic points on the object.
-\end{description}
+\begin{minted}{cpp}
+struct Tool { Vector3d offset; double misfit; };
 
-In addition to calibration, modern controllers can also use real-time software compensation methods, for example, models of link flexibility to compensate for bending under load or thermal models to compensate for thermal drift.
+Tool toolTip(const std::vector<Eigen::Isometry3d>& touches) {
+    const auto n = static_cast<Eigen::Index>(touches.size());
+    Eigen::MatrixXd A(3 * n, 6);
+    Eigen::VectorXd b(3 * n);
+    for (Eigen::Index i = 0; i < n; ++i) {
+        A.block<3, 3>(3 * i, 0) = touches[i].linear();
+        A.block<3, 3>(3 * i, 3) = -Eigen::Matrix3d::Identity();
+        b.segment<3>(3 * i) = -touches[i].translation();
+    }
+    const Eigen::VectorXd x = A.colPivHouseholderQr().solve(b);
+    return {x.head<3>(), (A * x - b).norm() / std::sqrt(double(n))};
+}
+\end{minted}
+
+The second result, the misfit, is as valuable as the first. It says how well the touches agree with each other. If it is a few hundredths of a millimeter, fine. If it is half a millimeter, one of the touches was careless, and no formula can repair that. Do it again.
+
+\begin{figure}[h!]
+    \centering
+    \includegraphics[width=\textwidth]{calibration}
+    \caption{Left: three touches define the table. Middle: one pin, touched from four directions, defines the tool. Right: the more you tilt the tool between the touches, the better the result. (Simulated: four touches, each off by about 0.1~mm in every direction.)}
+    \label{fig:calibration}
+\end{figure}
+
+\textbf{Tilt a lot.} Most people tilt the tool by a few degrees, because it is quick. The simulation in Figure~\ref{fig:calibration} shows what that costs. With 5\textdegree{} of tilt, the tool comes out wrong by 0.7~mm. With 30\textdegree{} it is 0.14~mm, from the same four touches.
+
+\textbf{The direction.} The four touches give the place of the tip, not the direction in which the tool points. For a round nozzle this may not matter. For everything else, one more touch is enough. Drive the tip onto the pin. Then move the flange, \emph{without turning it}, until a point further up on the tool touches the pin. The way that the flange has gone is the direction of the tool. Divide it by its length, turn it into the flange's frame, and you have the Z axis:
+\[
+\vec z=R^T\,\frac{\vec d_2-\vec d_1}{|\vec d_2-\vec d_1|}
+\]
+
+\textbf{Check it.} Drive the tip onto the pin once more and let the controller turn the tool around its tip. If the tip stays on the pin, you are done. If it draws a small circle, the calibration is off by the radius of that circle.
+
+\begin{navigationbox}{In short}
+    \begin{itemize}
+        \item FK is easy and always has one answer. IK may have eight answers, or none.
+        \item Near a singularity, a calm path of the tool can demand wild joint speeds.
+        \item Our move takes 2.5~s: half a second to speed up, 1.5~s of cruising, half a second to brake.
+        \item Repeatability is in the data sheet. Accuracy you have to earn by calibrating.
+    \end{itemize}
+\end{navigationbox}
+
+\paragraph{Further reading.} Lynch and Park~\cite{lynch-park} and Craig~\cite{craig} cover kinematics and the Jacobian with full derivations. Biagiotti and Melchiorri~\cite{biagiotti} is a whole book about velocity profiles.

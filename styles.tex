@@ -1,6 +1,7 @@
 % ===================================================
 %  ДОКУМЕНТ И ЯЗЫК
 % ===================================================
+\PassOptionsToPackage{hyphens}{url}      % длинные ссылки переносятся и по дефису
 \documentclass[11pt, b5paper, oneside]{book}
 
 \usepackage{polyglossia}
@@ -10,6 +11,7 @@
 % ===================================================
 %  ШРИФТЫ (СОВРЕМЕННЫЙ ПОДХОД ДЛЯ LUALATEX)
 % ===================================================
+\usepackage{amsmath}
 \usepackage{fontspec}
 \usepackage{unicode-math}
 
@@ -57,6 +59,7 @@
 % ===================================================
 \usepackage{xcolor}
 \usepackage{graphicx}
+\graphicspath{{_figures/}}
 \usepackage{tikz-cd}
 \usepackage{fontawesome5}
 \usepackage{scalerel}
@@ -80,6 +83,9 @@
 % ===================================================
 % Пакет minted для основной подсветки
 \usepackage{minted}
+% Newer versions of fancyvrb print larger line numbers. Keep the small ones in every TeX Live.
+\renewcommand{\theFancyVerbLine}{\rmfamily\tiny\arabic{FancyVerbLine}}
+\usepackage{etoolbox}
 
 % Пакет listings для кастомной команды \hcode
 \usepackage{listings} 
@@ -97,6 +103,10 @@
   numbersep=5pt,
   style=default
 }
+
+% --- Листинг не рвётся между страницами ---
+\BeforeBeginEnvironment{minted}{\par\medskip\noindent\begin{minipage}{\linewidth}}
+\AfterEndEnvironment{minted}{\end{minipage}\par\medskip}
 
 % --- Создание плавающего окружения для листингов кода minted ---
 \newfloat{listing}{htbp}{lol}
@@ -120,6 +130,8 @@
 % ===================================================
 %  ОФОРМЛЕНИЕ ТАБЛИЦ (TABULARRAY)
 % ===================================================
+\usepackage{array,longtable}
+\newcolumntype{P}[1]{>{\RaggedRight\arraybackslash}p{#1}}   % колонка заданной ширины без растянутых пробелов
 \usepackage{tabularray}
 \UseTblrLibrary{booktabs} % Подключает функционал booktabs, \usepackage{booktabs} не нужен
 \usepackage{etoolbox}
@@ -164,7 +176,7 @@
 % --- Базовый стиль для "современных" блоков ---
 \tcbset{
   bookbox/.style={
-    enhanced, breakable, skin=enhanced, arc=1mm, outer arc=1mm,
+    enhanced, skin=enhanced, arc=1mm, outer arc=1mm,
     borderline west={2.5pt}{0pt}{#1},
     boxrule=0.5pt, colframe=black!15!white,
     fonttitle=\bfseries, coltitle=black!85!white,
@@ -195,19 +207,14 @@
 % ===================================================
 %  ГИПЕРССЫЛКИ, БИБЛИОГРАФИЯ И ГЛОССАРИЙ
 % ===================================================
-% --- Глоссарий ---
-\usepackage{glossaries}
-\makenoidxglossaries
-\newglossaryentry{production-ready}{name={production-ready}, description={test}}
-\newcommand{\term}[1]{%
-    \ifglsentryexists{#1}
-    {\textit{\gls{#1}}}%
-    {\textbf{\textcolor{purple}{#1}}}%
-}
+% --- Термины: выделение в тексте, сами определения в glossary.tex ---
+\newcommand{\term}[1]{\textbf{\textcolor{purple}{#1}}}
 
 % --- Библиография (biblatex) ---
 \usepackage[backend=biber,style=ieee,sorting=none]{biblatex}
 \addbibresource{bibliography.bib}
+\setcounter{biburllcpenalty}{7000}      % длинные адреса в списке литературы переносятся
+\setcounter{biburlucpenalty}{8000}
 
 % --- Гиперссылки (hyperref) - грузить одним из последних ---
 \usepackage{hyperref}
@@ -216,14 +223,19 @@
   linkcolor=blue,
   citecolor=magenta,
   urlcolor=blue,
-  breaklinks=true % Полезно для длинных URL в библиографии
+  breaklinks=true, % Полезно для длинных URL в библиографии
+  pdftitle={The RDT Book: Building a Real-World Robot Control System},
+  pdfauthor={Hexakinetica Robotics}
 }
+% В закладках PDF код из заголовков показывать простым текстом
+\pdfstringdefDisableCommands{\def\hcode#1{#1}\def\term#1{#1}}
 
-
-% Пакеты
-\usepackage{fancyhdr}
-\hypersetup{colorlinks=true, urlcolor=blue} % делаем ссылки синими
-\usepackage{lipsum} % для текста-рыбы
+% --- Адреса репозиториев и DOI книги: менять только здесь ---
+\newcommand{\bookdoi}{10.5281/zenodo.25635293}
+\newcommand{\bookrepo}{github.com/hexakinetica-labs/RDT-book}
+\newcommand{\coderepo}{github.com/hexakinetica-labs/RDT-core}
+\newcommand{\booklink}{\href{https://\bookrepo}{\nolinkurl{\bookrepo}}}
+\newcommand{\codelink}{\href{https://\coderepo}{\nolinkurl{\coderepo}}}
 
 %-----------------------------------------------------
 % 1. ОПРЕДЕЛЕНИЕ СТИЛЕЙ КОЛОНТИТУЛОВ
@@ -237,7 +249,7 @@
 
 % Стиль для вводных страниц и приложений с GitHub ссылками
 \fancypagestyle{github}{%
-  \fancyfoot[C]{\footnotesize \texttt{github.com/hexakinetica/rdt-book \ \ \ \ \ \ \ github.com/hexakinetica/rdt-core}}
+  \fancyfoot[C]{\mbox{\scriptsize\ttfamily\bookrepo\qquad\coderepo}}
   %\fancyfoot[R]{\thepage}
   \renewcommand{\footrulewidth}{0.4pt}
 }

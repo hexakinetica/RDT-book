@@ -2,8 +2,28 @@
 \chapter*{Preface}
 \addcontentsline{toc}{chapter}{Preface}
 
-This book is a practical field manual for designing industrial robot control systems. It is written for engineers who feel the gap between academic projects and the demands of the real world. We will take you on the full journey from concept to motion: from high-level systems engineering to the low-level details of the real-time (RT) control cycle, from transformation mathematics to modern C++ design patterns.
+This book shows how the controller of an industrial robot is built: from the button on the operator's screen to the motor in the joint. It explains why such a system is split into parts, what each part must guarantee, and how the parts look in C++.
 
-At the core of this book is the \textbf{Robot Development Toolkit (RDT)}, a complete, open-source controller for a six-axis manipulator. This is not just a theoretical example; it is a living project. We believe the best way to learn is by doing. Therefore, the full source code for the RDT controller and this book are available in public repositories, enabling you to not only study the theory, but also to compile, test, extend, and contribute.
+Every design is tied to \textbf{RDT} (Robot Development Toolkit), an open controller for a six-axis arm: \codelink.
 
-This guide is intended for engineers, graduate students, and advanced undergraduates who want to move beyond "demo projects" toward building reliable, scalable, and maintainable production-ready systems in robotics and industrial automation. Our goal is to give you the tools and the mindset to build systems that work not just on a demo stand, but for years on a factory floor.
+\textbf{This is the second edition.} The first one appeared in 2025, this one in 2026. It is less than half as long and has more in it: calculations with real numbers, a complete real-time loop, simulations and new figures. Mistakes have been corrected and repetitions removed.
+
+\section*{Who it is for}
+
+Engineers and students who can write C++, have made a robot move at least once, and want to know why real controllers look the way they do. Some linear algebra helps. No factory experience is needed.
+
+\section*{How it is organized}
+
+\begin{description}[itemsep=2pt,parsep=0pt]
+    \item[Part I, Systems engineering.] Why prototypes fail in a factory.
+    \item[Part II, The language of a robot.] Frames, kinematics, speed, accuracy.
+    \item[Part III, The controller.] Real time, drives, networks, faults and safety.
+    \item[Part IV, In C++.] The same design as code, and how to test it.
+    \item[Part V, What comes next.] Seams, forces, and a small robot language.
+\end{description}
+
+If you know kinematics, skip Part II. If you came for the code, start with Chapter~\ref{ch:conveyor}.
+
+\begin{dangerbox}{Before you connect a real robot}
+RDT is a learning project. It is not certified, and it has no safety function of its own. An industrial arm can kill. Run the code in simulation, and never use it on real hardware without an independent, hardware-based emergency stop and a fence between the robot and people.
+\end{dangerbox}

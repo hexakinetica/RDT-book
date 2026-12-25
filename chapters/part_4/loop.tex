@@ -1,0 +1,374 @@
+\chapter{The Loop, Done Right}
+\label{ch:loop}
+
+\begin{navigationbox}{In this chapter}
+    \begin{itemize}
+        \item All eight traps of this book in one table.
+        \item Three small tools: a box for the newest value, flags to ask with, and a list of events.
+        \item A complete real-time loop. It stops gently, forgets no fault, and never waits.
+        \item We stop it at every single moment of our move and look at the damage.
+    \end{itemize}
+\end{navigationbox}
+
+The real-time loop is the smallest module of the controller. It is also the place where almost every trap in this book is waiting. That is no coincidence. Nowhere else do so many threads meet in so few lines, and nowhere else does a small mistake move a hundred kilograms.
+
+So let us write the \hcode{MotionManager} once, properly. Everything in this chapter has been compiled and tested as printed.
+
+\section{Eight Traps at a Glance}
+\label{sec:traps}
+
+Seven of them you have met already. Here they are side by side, together with the last one, which is waiting further below.
+
+\renewcommand{\arraystretch}{1.2}
+\begin{longtable}{P{0.04\linewidth} P{0.38\linewidth} P{0.32\linewidth} P{0.13\linewidth}}
+    \caption{The traps}\label{tab:traps}\\
+    \toprule
+     & \textbf{Trap} & \textbf{Way out} & \textbf{Found in} \\
+    \midrule
+    \endfirsthead
+    \toprule
+     & \textbf{Trap} & \textbf{Way out} & \textbf{Found in} \\
+    \midrule
+    \endhead
+    \bottomrule
+    \endfoot
+    1 & Sleeping ``one period from now'': the clock runs late & Sleep until a fixed schedule & Chapter~\ref{ch:controller} \\
+    2 & Holding the measured position: the arm sinks & Hold the last commanded one & Chapter~\ref{ch:conveyor} \\
+    3 & Reading only the newest report: faults get lost & A box for positions, a queue for faults & Chapter~\ref{ch:conveyor} \\
+    4 & A large \hcode{std::atomic}: a hidden lock & A box with three compartments & Chapter~\ref{ch:hal} \\
+    5 & A fault that ends by itself: nobody hears of it & One exit only, the acknowledgment & Chapter~\ref{ch:faults} \\
+    6 & Clearing a queue from another thread: a crash during the emergency stop & Set a flag, and let the owner clear & Chapter~\ref{ch:code} \\
+    7 & A thread that asks its own handle: undefined behavior at the start & Pass the \hcode{stop\_token} as a parameter & Chapter~\ref{ch:code} \\
+    8 & Logging the delay in the loop: more delay & Count in the loop, write elsewhere & below \\
+\end{longtable}
+\renewcommand{\arraystretch}{1}
+
+None of them bothers the compiler, and none of them shows up in a demonstration. And they have something in common. In almost every case, two places in the code had different ideas about who \emph{owns} something: a position, a schedule, a fault, a queue. So the loop below follows one rule, and nearly everything else follows from it.
+
+\begin{principlebox}{What belongs to the loop is touched by the loop alone}
+Other threads may ask for something and may read results. They never change the loop's data, not even in an emergency. Especially not in an emergency.
+\end{principlebox}
+
+\section{The Newest Value}
+\label{sec:latest}
+
+The loop knows where the arm is. The controller and the screen want to know it, too. A queue is the wrong tool here, because nobody is interested in where the arm was ten cycles ago. What we need is a box that always holds the newest value. The writer must never wait for the reader, the reader must never wait for the writer, and nobody may see a half-written value.
+
+The trick is to have three compartments (Figure~\ref{fig:triple_buffer}). One belongs to the writer, one to the reader, and one lies in between. The writer fills its own compartment in peace and then swaps it with the one in between. The reader does the same from the other side when there is something new. A swap exchanges two small numbers, and that is something every processor can do in one step.
+
+\begin{figure}[h!]
+    \centering
+    \includegraphics[width=0.85\textwidth]{triple_buffer}
+    \caption{Three compartments. Writer and reader each own one and swap it with the one in between. They never meet.}
+    \label{fig:triple_buffer}
+\end{figure}
+
+\begin{minted}{cpp}
+template <typename T>
+class Latest {                          // one writer, one reader
+public:
+    void write(const T& value) {
+        slots_[mine_] = value;
+        mine_ = middle_.exchange(mine_ | kNew) & ~kNew;
+    }
+    bool read(T& value) {               // false: nothing new
+        if (!(middle_.load() & kNew)) return false;
+        yours_ = middle_.exchange(yours_) & ~kNew;
+        value = slots_[yours_];
+        return true;
+    }
+private:
+    static constexpr unsigned kNew = 4;     // "not read yet"
+    T slots_[3]{};
+    unsigned mine_ = 0;                     // belongs to the writer
+    unsigned yours_ = 1;                    // belongs to the reader
+    std::atomic<unsigned> middle_{2};       // waits in between
+};
+\end{minted}
+
+The number 4 is a mark on the compartment in between: ``not read yet''. If the writer is faster than the reader, it simply overwrites old news. If the reader is faster, it hears ``nothing new'' and keeps what it has.
+
+We let one thread write three million values of 240~bytes as fast as it could, while another one read them. Not a single value was torn, and none came twice.
+
+\section{Ask, Do Not Touch}
+\label{sec:ask}
+
+When the operator presses stop, the controller could empty the queue and set the state. It would even work, nearly always. Trap~6 is what happens the other times. In our loop, the controller can only leave a note:
+
+\begin{minted}{cpp}
+class MotionManager {
+public:
+    explicit MotionManager(IHardwareInterface& hw) : hw_(hw) {}
+    void run(std::stop_token quit);
+
+    // for the other threads: they ask, they never touch
+    bool offer(const Joints& p, bool last);
+    std::size_t stock() const   { return points_.size(); }
+    void requestStop()          { stop_requested_ = true; }
+    void acknowledge()          { ack_requested_ = true; }
+    bool latest(Report& r)      { return report_.read(r); }
+    bool nextEvent(Event& e)    { return events_.try_pop(e); }
+\end{minted}
+
+\hcode{requestStop} sets a flag and returns at once. The loop finds the flag at the start of the next cycle, at most 4~ms later, and does the stopping itself. The same goes for the acknowledgment.
+
+The function \hcode{offer} deserves a second look:
+
+\begin{minted}{cpp}
+bool MotionManager::offer(const Joints& p, bool last) {
+    complete_ = last;                           // first the flag,
+    return points_.try_push(p);                 // then the point
+}
+\end{minted}
+
+The planner tells the loop with every point whether it is the last one of the move. Without this, the loop cannot distinguish two situations that look exactly the same from its side: ``the queue is running low because we are almost there'' and ``the queue is running low because the planner is in trouble''. The first is the best moment of the day. The second is a fault.
+
+\section{Tell What Happened}
+\label{sec:events}
+
+A position may be forgotten when a newer one arrives. A fault may not. So faults travel through a queue, one after the other. The entries are small and have a fixed size. There is no text in them, because text means memory, and memory means waiting:
+
+\begin{minted}{cpp}
+struct Event {
+    std::int64_t time_us;
+    Fault        fault;
+    int          joint;     // -1: none in particular
+    double       value;
+};
+\end{minted}
+
+The text is written by somebody who has time, an ordinary thread that wakes up ten times per second:
+
+\begin{minted}{cpp}
+void LogWriter::run(std::stop_token quit) {
+    while (!quit.stop_requested()) {
+        Event e;
+        while (loop_.nextEvent(e)) {
+            file_ << clockTime(e.time_us) << " FAULT loop  "
+                  << nameOf(e.fault) << ", value " << e.value;
+            if (e.joint >= 0) file_ << ", joint " << e.joint + 1;
+            file_ << '\n';
+        }
+        file_.flush();
+        std::this_thread::sleep_for(100ms);
+    }
+}
+\end{minted}
+
+\begin{dangerbox}{Trap 8: the helpful log line}
+The loop writes a warning whenever a cycle takes too long. A good idea, at first sight. But the logger locks a mutex, formats a text and writes it to the disk, all of it inside the loop. That takes time. So the next cycle is late as well, and writes another warning, and so on. The warning about the delay becomes the reason for the delay.
+
+In the loop, only count and pass on small numbers. Somebody else turns them into words.
+\end{dangerbox}
+
+\section{The Loop}
+\label{sec:the_loop}
+
+Now the private part. It has two halves. The first one is what the loop shares with others:
+
+\begin{minted}{cpp}
+private:
+    void step(const Joints& measured);
+    Joints walk();
+    void rest(const Joints& here);
+    void raise(Fault f, int joint, double value);
+
+    IHardwareInterface& hw_;
+    Queue<Joints, 256> points_;          // in:  what to do
+    Queue<Event, 256> events_;           // out: what happened
+    Latest<Report> report_;              // out: what is true now
+    std::atomic<bool> complete_{false};  // the last point was offered
+    std::atomic<bool> stop_requested_{false};
+    std::atomic<bool> ack_requested_{false};
+\end{minted}
+
+The second half belongs to the loop alone. Nobody else reads it, nobody else writes it. It needs no protection, and that is why it is so simple:
+
+\begin{minted}{cpp}
+    State state_ = State::Idle;
+    Joints commanded_{}, from_{}, to_{};
+    double progress_ = 1.0;              // on the way from from_ to to_
+    double rate_ = 0.0;                  // 1: as planned, 0: at rest
+    int missed_ = 0;                     // messages lost in a row
+    unsigned told_ = 0;                  // faults already reported
+};
+\end{minted}
+
+\textbf{The frame} is short. An absolute schedule, one step, send. The first line takes over the measured position, so the arm wakes up where it stands. It is the only time that this happens without being asked.
+
+\begin{minted}{cpp}
+void MotionManager::run(std::stop_token quit) {
+    rest(hw_.getLatestFeedback());             // start where the arm is
+    auto next = steady_clock::now();
+    while (!quit.stop_requested()) {
+        next += kPeriod;                       // an absolute schedule
+        std::this_thread::sleep_until(next);
+        step(hw_.getLatestFeedback());
+        const bool sent = hw_.sendCommand(commanded_) == CommStatus::Ok;
+        missed_ = sent ? 0 : missed_ + 1;
+    }
+}
+\end{minted}
+
+\textbf{One step} has four parts, and their order matters. First come the wishes of others:
+
+\begin{minted}{cpp}
+void MotionManager::step(const Joints& measured) {
+    // 1. has anybody asked for something?
+    if (stop_requested_.exchange(false) && state_ == State::Moving)
+        state_ = State::Stopping;
+    if (ack_requested_.exchange(false) && state_ == State::Fault
+        && rate_ == 0.0) {
+        state_ = State::Idle;
+        told_ = 0;
+        rest(measured);                         // once, and on purpose
+    }
+\end{minted}
+
+\hcode{exchange(false)} reads a flag and takes it down in one go, so no request is answered twice. An acknowledgment counts only when the arm stands still. And this is the one place where the measured position becomes the commanded one. After a fault, the arm may be somewhere else than planned, and a person has just confirmed that this is all right.
+
+Then the loop looks around:
+
+\begin{minted}{cpp}
+    // 2. is everything all right?
+    if (missed_ >= 3)
+        raise(Fault::DriveSilent, -1, missed_);
+    for (int i = 0; i < 6; ++i)
+        if (std::abs(commanded_[i] - measured[i]) > kMaxLag)
+            raise(Fault::FollowingError, i, commanded_[i] - measured[i]);
+\end{minted}
+
+The third part is the one that is missing in most loops. Is there enough road ahead?
+
+\begin{minted}{cpp}
+    // 3. are there enough points to be able to brake on them?
+    const bool supplied = points_.size() >= kBrakePoints || complete_;
+    if (state_ == State::Idle && supplied && points_.size() > 0) {
+        state_ = State::Moving;
+        rate_ = 1.0;
+    }
+    if (state_ == State::Moving && !supplied)
+        raise(Fault::QueueLow, -1, double(points_.size()));
+\end{minted}
+
+Do not wait until the queue is empty. Ask in every cycle whether the points in stock are enough to brake on. We brake within 70~cycles, that is 0.28~seconds or 7~points, so the limit is 8. If the stock falls below it and the end of the move is not in sight, the loop starts to brake \emph{now}, while there is still something to brake on. In normal operation, this never happens. The controller refills the queue below 20 points, and the stock stays at 17 or more. The two numbers belong together. If you refill later, the loop will see a fault where there is none.
+
+Only now, when all questions have been answered, does the arm move:
+
+\begin{minted}{cpp}
+    // 4. one step along the path, or none
+    if (rate_ > 0.0) commanded_ = walk();
+    report_.write({measured, state_});
+}
+\end{minted}
+
+\textbf{Walking.} The number \hcode{rate\_} from Section~\ref{sec:brake_on_path} does the braking, and the steps between two points come from Section~\ref{sec:fine_interpolation}. Both fit into one function:
+
+\begin{minted}{cpp}
+Joints MotionManager::walk() {
+    if (state_ != State::Moving)
+        rate_ = std::max(0.0, rate_ - 1.0 / kBrakeCycles);
+    progress_ += rate_ / kCyclesPerPoint;
+    if (progress_ >= 1.0) {
+        progress_ -= 1.0;
+        from_ = to_;
+        if (!points_.try_pop(to_)) {
+            rate_ = 0.0;                        // that was the last one
+        } else if (!allowed(from_, to_)) {      // too far, or off limits
+            raise(Fault::BadPoint, -1, 0.0);
+            to_ = from_;
+            rate_ = 0.0;
+        }
+    }
+    const Joints here = from_ + (to_ - from_) * progress_;
+    if (rate_ == 0.0) rest(here);
+    return here;
+}
+\end{minted}
+
+Before a new point is accepted, \hcode{allowed} looks at it: is it inside the joint limits, and can the joints get there in time? This catches a case that is easy to overlook. After a stop, a planner that has not noticed anything may keep sending the rest of the old move. Without the check, the arm would jump from where it stopped to where the old move goes on.
+
+\textbf{Coming to rest.} This is the only place in the whole program where the queue is emptied:
+
+\begin{minted}{cpp}
+void MotionManager::rest(const Joints& here) {
+    Joints leftover;
+    while (points_.try_pop(leftover)) {}        // our end of the queue
+    commanded_ = from_ = to_ = here;
+    progress_ = 1.0;
+    rate_ = 0.0;
+    if (state_ != State::Fault) state_ = State::Idle;
+}
+\end{minted}
+
+\textbf{Raising a fault} takes no time and cannot be undone by accident. The state changes at once, the event is reported once, and the way back leads only through part~1 of the step. Whether the arm brakes on the path or stops on the spot is not decided here. It stands in the table from Section~\ref{sec:fault_response}:
+
+\begin{minted}{cpp}
+void MotionManager::raise(Fault f, int joint, double value) {
+    state_ = State::Fault;                      // until acknowledged
+    if (reactionTo(f) == Reaction::StopNow)     // look it up
+        rate_ = 0.0;
+    const unsigned bit = 1u << unsigned(f);
+    if (told_ & bit) return;                    // once is enough
+    told_ |= bit;
+    events_.try_push({nowMicros(), f, joint, value});
+}
+\end{minted}
+
+That is all. About 130 lines, including the box for the newest value. No lock, no allocation, no text. The loop does not know what a straight line is, what a tool is, or whether the arm is real. It knows points, limits, and what to do when something is missing.
+
+\section{Does It Hold?}
+\label{sec:loop_tests}
+
+A loop like this can be tested on a laptop, without an arm and without waiting. Call \hcode{step} as often as you like. We did this with our 500~mm line. Figure~\ref{fig:stop_anywhere} shows five of the stops, and Table~\ref{tab:loop_tests} lists everything else we tried.
+
+\begin{figure}[h!]
+    \centering
+    \includegraphics[width=0.95\textwidth]{stop_anywhere}
+    \caption{Our move, and the same move stopped at five different moments. The arm always comes to rest within 0.28~seconds, and always on the line.}
+    \label{fig:stop_anywhere}
+\end{figure}
+
+\begin{table}[h!]
+    \centering
+    \caption{What we did to the loop, and what it did}
+    \label{tab:loop_tests}
+    \renewcommand{\arraystretch}{1.2}
+    \begin{tabular}{P{0.36\textwidth} P{0.54\textwidth}}
+        \toprule
+        \textbf{Test} & \textbf{Result} \\
+        \midrule
+        The whole line & Ends exactly at the target. No joint changes its speed by more than 1.2\textdegree/s from one cycle to the next \\
+        A stop in every single cycle, 617 runs & At rest after 284~ms at the latest, always on the path. The jolt is no larger than in normal operation \\
+        The planner stops delivering & The arm brakes on the last points. One fault is reported, not a hundred \\
+        Somebody leans on joint~2 & Stops in the same cycle, and holds still until somebody acknowledges \\
+        Two lost network frames & Ignored \\
+        Three in a row & Fault \\
+        Old points after a stop & Refused. The arm does not move \\
+        Hundreds of thousands of stops from another thread, at random moments & No crash \\
+        \bottomrule
+    \end{tabular}
+\end{table}
+
+\FloatBarrier
+Compare the second line with the naive stop. There, a joint that turns at 26\textdegree{}/s stands still one cycle later. Here, the speed never changes faster than it does in the normal move.
+
+\section{What Is Still Missing}
+\label{sec:loop_missing}
+
+This loop is a good heart for a controller, not a finished one. A few things were left out to keep it readable:
+\begin{itemize}
+    \item The limit for the lag is a constant here. Use the moving limit from Section~\ref{sec:following_error}.
+    \item It does not measure its own timing. Section~\ref{sec:measure_rt} has the two lines for that.
+    \item It sends positions only. Send the speed as well, and the drives will thank you (Section~\ref{sec:servo_drive_anatomy}).
+    \item It protects the machine. It does not protect people. Nothing in this chapter changes what Chapter~\ref{ch:faults} says about safety.
+\end{itemize}
+
+\begin{navigationbox}{In short}
+    \begin{itemize}
+        \item Every piece of data has one owner. Everybody else asks.
+        \item The newest value goes into a box with three compartments, events go into a queue, wishes are flags.
+        \item Check in every cycle whether there is still enough road to brake on.
+        \item Test the loop without an arm, and stop it at every possible moment.
+    \end{itemize}
+\end{navigationbox}
